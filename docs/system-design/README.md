@@ -1,6 +1,6 @@
-# System design do focusbrew (v0.7.1)
+# System design do focusbrew (v0.8.0)
 
-Lido do código em 28/10/2026. Cada afirmação aponta o arquivo de onde veio; o que é estimativa ou inferência está marcado. O quadro está em [`focusbrew-system-design-v2.excalidraw`](./focusbrew-system-design-v2.excalidraw).
+Lido do código em 05/12/2026 (branch `dev`, commit 6e12bca). Cada afirmação aponta o arquivo de onde veio; o que é estimativa ou inferência está marcado. O quadro está em [`focusbrew-system-design-v2.excalidraw`](./focusbrew-system-design-v2.excalidraw).
 
 > **Sobre o "Master Template" de system design** (load balancer, API gateway, CDN, sharding, data warehouse): é um mapa para sistemas web distribuídos. O focusbrew é **um usuário numa máquina Windows**, com arquivos locais e um processo auxiliar. Desenhar esses blocos aqui seria errado. Um design sênior para este sistema mostra **requisitos, números, falhas, decisões com alternativas e o caminho de evolução**. A seção 11 usa o template, rotulado como hipótese, para mostrar o que mudaria se o app virasse multidispositivo.
 
@@ -67,20 +67,24 @@ Conclusão de capacidade: o volume é de **KB a poucos MB** por usuário. Nada a
 | `notes.rs` | notas, desenho, imagens (**trava própria**) |
 | `github.rs` · `google_calendar.rs` · `google_sync.rs` | integrações; `decide()` da sincronia é **pura** |
 | `media.rs` | SMTC |
-| `widget.rs` · `note_window.rs` | janelas, borda, monitor, zona de hover |
+| `widget.rs` · `note_window.rs` · `capture_window.rs` | janelas: widget, nota e captura por voz; borda, monitor, zona de hover |
 | `alerts.rs` | aviso antes do fim, meta do dia, ociosidade |
 | `activity_tracking/` | cliente HTTP do serviço |
+| `fsutil.rs` | gravação atômica (tmp + rename) e quarentena de arquivos corrompidos |
+| `loadguard.rs` | bloqueia gravação de arquivo ilegível |
+| `logging.rs` | logging com `tracing`, arquivo em `data\logs` |
 
 ## 5. Dados e armazenamento
 
 | Dado | Onde | Formato | Retenção | Escrita |
 |---|---|---|---|---|
-| Configurações | `settings.json` (config dir) | JSON | — | `fs::write` |
-| Tarefas | `tasks.json` (data dir) | JSON (array) | sem limite | `fs::write` |
-| Blocos e foco por dia | `activity.json` | JSON | 400 dias | `fs::write` |
-| Notas | `notes.json` + `notes/images/` | JSON com `version: 1` | ≤ 1.000 notas | **tmp + rename** |
+| Configurações | `settings.json` (config dir) | JSON | — | `fsutil::write` (atômico) |
+| Tarefas | `tasks.json` (data dir) | JSON (array) | sem limite | `fsutil::write` (atômico) |
+| Blocos e foco por dia | `activity.json` | JSON | 400 dias | `fsutil::write` (atômico) |
+| Notas | `notes.json` + `notes/images/` | JSON com `version: 1` | ≤ 1.000 notas | **tmp + rename** (`fsutil::write`) |
 | Tokens | keyring do SO | segredo | — | `keyring` |
 | Uso por app | `%LOCALAPPDATA%\focusbrew\activity.db` | SQLite | 90 dias | `INSERT` por segmento |
+| Logs | `data\logs` (um arquivo por dia, 7 retidos) | texto com `tracing` | 7 dias | `tracing-appender` |
 
 **Por que dois mundos?** Tarefas e notas são poucas, lidas inteiras e editadas pela UI: arquivo em memória basta. O uso por app é série temporal com consulta por intervalo e agregação (`SUM`, `GROUP BY`): é caso de banco. A divisão está certa; o que falta é aplicar à persistência de JSON o mesmo cuidado que o banco já tem (seção 7).
 
@@ -112,8 +116,8 @@ Conclusão de capacidade: o volume é de **KB a poucos MB** por usuário. Nada a
 
 | # | Falha | Efeito hoje | Lacuna |
 |---|---|---|---|
-| 1 | Processo morre durante a gravação de `tasks.json`, `activity.json` ou `settings.json` | arquivo truncado → `parse` devolve vazio (`unwrap_or_default`) → a próxima mudança **sobrescreve com lista vazia** | **perda silenciosa**; `notes.rs` já protege (tmp + rename + quarentena). Não reproduzi |
-| 2 | A gravação falha (disco cheio, antivírus, permissão) | **12 pontos** descartam o erro (`let _ =`); a UI mostra um estado que não persistiu | sem aviso e sem log |
+| 1 | Processo morre durante a gravação de `tasks.json`, `activity.json` ou `settings.json` | arquivo salvo com segurança (tmp+rename, `fsutil.rs`); se ilegível, movido para `*.corrupt` (`loadguard.rs`). `parse` devolve vazio para aquivos corrompidos (`unwrap_or_default`), próxima mudança salva novo arquivo | resolvido em 0.8.0 (PR #25) |
+| 2 | A gravação falha (disco cheio, antivírus, permissão) | **12 pontos** descartam o erro (`let _ =`); a UI mostra um estado que não persistiu | sem aviso; log foi adicionado em 0.8.0 (`logging.rs`, `tracing`), mas pontos com `let _ =` não registram erros ainda |
 | 3 | Crash duro com bloco rodando | o tempo do bloco em curso se perde (salva ao terminar, parar ou sair normalmente) | só há tratamento para saída normal |
 | 4 | GitHub ou Google fora do ar | mantém a última lista boa e mostra o erro | ok |
 | 5 | Token do Google revogado | desconecta e pede nova conexão (0.7.0) | ok |
@@ -134,7 +138,7 @@ Conclusão de capacidade: o volume é de **KB a poucos MB** por usuário. Nada a
 
 ## 9. Observabilidade
 
-O **backend Rust não tem log nenhum** (busca por `println`, `eprintln`, `log::` e `tracing` em `src-tauri/src` não encontra nada). Erros de gravação são engolidos (falha 2). O **serviço** tem `log.rs` e `tracker.log`, com `ErrorGate` para não repetir o mesmo erro a cada segundo. Sem métricas e sem relatório de falha. Para um app pessoal é aceitável; para suporte a terceiros, não.
+O **backend Rust** tem `logging.rs` (0.8.0) com `tracing`-subscriber; log via `tracing::*` macros, escrito em `%LOCALAPPDATA%\sthevandev\focusbrew\data\logs` (um arquivo por dia, 7 mais recentes retidos). Logging é **não estruturado** (mensagens de texto), não há métricas e os pontos que descartam erros (falha 2) ainda não registram. O **serviço** tem `log.rs` e `tracker.log`, com `ErrorGate` para não repetir o mesmo erro a cada segundo. Para um app pessoal é aceitável; para suporte a terceiros, faltam estrutura e reporte centralizado.
 
 ## 10. Decisões, com as alternativas
 
@@ -172,4 +176,4 @@ Nada disso existe hoje. É o que um sênior diria sobre o próximo degrau.
 
 ## Como foi levantado e o que falta
 
-Li `lib.rs`, `state.rs`, `commands.rs` (comandos, `apply`, caminhos de gravação), `config.rs`, `tracker/{tasks,timer,activity,mod}.rs` (incluindo `tick`), `notes.rs`, `google_sync.rs`, `github.rs`, `activity_tracking/client.rs` e, no serviço, `storage.rs`, `api.rs`, `app.rs`, `recorder.rs`, `collector.rs`, além de `lib/tauri.ts` e `widget/hooks.ts`. **Não li** `widget.rs`, `media.rs`, `alerts.rs` e `google_calendar.rs` por inteiro. Não rodei o app, e **não reproduzi** a perda de dados da falha 1: é consequência lida do código. Os 240 testes foram contados por `#[test]`, não executados. Os números de atividade por app (linhas no SQLite) são estimativa.
+Leitura de código e contagem de artefatos (06/12/2026). **Lido:** `lib.rs`, `state.rs`, `commands.rs`, `config.rs`, `tracker/{tasks,timer,activity,mod}.rs`, `notes.rs`, `google_sync.rs`, `github.rs`, `activity_tracking/client.rs`, `fsutil.rs`, `loadguard.rs`, `logging.rs`, `capture_window.rs`; no serviço, `storage.rs`, `api.rs`, `app.rs`, `recorder.rs`, `collector.rs`; front-end `lib/tauri.ts`, `widget/hooks.ts`, `src/themes/`, `CaptureWindow.tsx`. **Não li por inteiro:** `widget.rs`, `media.rs`, `alerts.rs`, `google_calendar.rs`. **Não rodei:** app, testes, build de instalador. **Contagens não verificadas:** testes do frontend (35 arquivos `.test.ts`, número de casos não contado; era 315 de 315 passaram em 0.7.1, número de caso não verificado em 0.8.0); testes do `src-tauri-service` (0 encontrados); números de atividade por app (linhas no SQLite) são estimativa. As falhas 1 e 2 foram lidas do código, não reproduzidas.
