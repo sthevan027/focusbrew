@@ -5,7 +5,7 @@
 use focusbrew_tracker::{app, collector, log, restart_policy};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::process::{Command, ExitStatus};
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
@@ -71,11 +71,10 @@ fn run_supervisor() {
             Ok(status) => {
                 let exit_code = status.code().unwrap_or(-1);
 
-                // Clean exit (code 0) or Ctrl+C: restart without waiting
-                if exit_code == 0 || is_ctrl_c_exit(&status) {
-                    log::write("worker exited cleanly, restarting");
-                    tracker.record_clean_exit();
-                    continue;
+                // Clean exit (code 0): supervisor exits cleanly too (no restart)
+                if exit_code == 0 {
+                    log::write("worker exited cleanly, supervisor exiting");
+                    std::process::exit(0);
                 }
 
                 // Error exit: apply backoff policy
@@ -115,19 +114,4 @@ fn run_supervisor() {
             }
         }
     }
-}
-
-#[cfg(target_os = "windows")]
-fn is_ctrl_c_exit(status: &ExitStatus) -> bool {
-    // Windows uses STATUS_CONTROL_C_EXIT (0xC000013A) which maps to exit code 3221225786 or similar
-    // For Ctrl+C handling in Windows, check for specific signals
-    // However, tokio's Ctrl+C handler in the worker should exit with code 0
-    false
-}
-
-#[cfg(not(target_os = "windows"))]
-fn is_ctrl_c_exit(status: &ExitStatus) -> bool {
-    // On Unix, Ctrl+C sends SIGINT (signal 2)
-    use std::os::unix::process::ExitStatusExt;
-    status.signal() == Some(2)
 }
