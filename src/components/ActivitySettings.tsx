@@ -1,19 +1,20 @@
 import { useEffect, useState } from "react";
 import type { ActivityConfig } from "../lib/activityReport";
 import { getActivityConfig, getActivityServiceStatus, updateActivityConfig } from "../lib/tauri";
+import { statusToMessage, type ActivityServiceStatus } from "../lib/activityStatus";
 
 const RETENTION_OPTIONS = [30, 90, 180];
 
 export default function ActivitySettings() {
   const [config, setConfig] = useState<ActivityConfig | null>(null);
   const [idle, setIdle] = useState(10);
-  const [running, setRunning] = useState<string | null>(null);
+  const [status, setStatus] = useState<ActivityServiceStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     getActivityServiceStatus()
-      .then(setRunning)
-      .catch(() => setRunning("offline"));
+      .then(setStatus)
+      .catch(() => setStatus("offline"));
     getActivityConfig()
       .then((c) => {
         setConfig(c);
@@ -31,10 +32,18 @@ export default function ActivitySettings() {
       .catch((e) => setError(String(e)));
   };
 
+  const statusMsg = status !== null ? statusToMessage(status) : null;
+
   return (
     <section className="activity-settings">
       <h2>Rastreamento de atividade</h2>
-      <p className="activity-muted">Serviço: {running === null ? "verificando…" : running === "online" ? "ativo" : "offline"}</p>
+      {status === null && <p className="activity-muted">Serviço: verificando…</p>}
+      {statusMsg && (
+        <>
+          <p className="activity-muted">Serviço: {statusMsg.label}</p>
+          {statusMsg.hint && <p className="activity-warning">{statusMsg.hint}</p>}
+        </>
+      )}
       <label className="activity-setting">
         <span>Considerar ocioso após {idle} min sem uso</span>
         <input
