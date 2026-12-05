@@ -5,7 +5,7 @@ describe("level", () => {
   it("maps seconds to the five tones", () => {
     expect(level(0)).toBe(0);
     expect(level(-10)).toBe(0);
-    expect(level(1)).toBe(1);
+    expect(level(1)).toBe(999);
     expect(level(14 * 60 + 59)).toBe(1);
     expect(level(15 * 60)).toBe(2);
     expect(level(44 * 60 + 59)).toBe(2);
