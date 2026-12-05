@@ -141,9 +141,17 @@ impl ActivityClient {
                     }
                 }
             }
-            Err(_) => {
-                // Connection failed or timeout => service offline
-                classify_service_status(Err(false))
+            Err(e) => {
+                // Distinguish between:
+                // - Connection refused/timeout before connecting = offline
+                // - Timeout/no response after connecting = port_in_use
+                // For simplicity: treat connect errors and timeouts as offline,
+                // other errors (incomplete responses, etc) as port_in_use
+                if e.is_connect() || e.is_timeout() {
+                    classify_service_status(Err(false)) // offline
+                } else {
+                    classify_service_status(Err(true))  // port_in_use
+                }
             }
         }
     }
@@ -219,5 +227,52 @@ mod tests {
     fn classify_offline_connection_failed() {
         // Err(false) = timeout or connection refused
         assert_eq!(classify_service_status(Err(false)), "offline");
+    }
+
+    #[tokio::test]
+    async fn port_in_use_server_accepts_but_hangs() {
+        // Server that accepts connection but doesn't respond (timeout)
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        // Spawn thread to accept connections but never respond
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let _ = stream;
+                // Just accept and hang (never send anything)
+            }
+        });
+
+        // Client should detect this as port_in_use (timeout after connecting)
+        let client = ActivityClient::new(port);
+        let status = client.get_service_status().await;
+        assert_eq!(status, "port_in_use", "timeout after connect should be port_in_use");
+    }
+
+    #[tokio::test]
+    async fn port_in_use_server_responds_non_json() {
+        // Server that responds with non-JSON
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if let Ok(mut s) = stream {
+                    let _ = std::io::Write::write_all(&mut s, b"HTTP/1.1 200 OK\r\n\r\nNot JSON");
+                }
+            }
+        });
+
+        let client = ActivityClient::new(port);
+        let status = client.get_service_status().await;
+        assert_eq!(status, "port_in_use", "non-JSON response should be port_in_use");
+    }
+
+    #[tokio::test]
+    async fn offline_port_refuses_connection() {
+        let closed_port = closed_port();
+        let client = ActivityClient::new(closed_port);
+        let status = client.get_service_status().await;
+        assert_eq!(status, "offline", "refused connection should be offline");
     }
 }
