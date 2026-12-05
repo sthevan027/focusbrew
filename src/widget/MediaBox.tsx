@@ -30,7 +30,7 @@ export default function MediaBox({ media }: { media: MediaView }) {
   }, [playing]);
 
   const livePosition = playing ? media.position_secs + (now - lastUpdatedRef.current) / 1000 : media.position_secs;
-  const pct = media.duration_secs > 0 ? (Math.min(livePosition, media.duration_secs) / media.duration_secs) * 100 : 0;
+  const pct = media.duration_secs > 0 ? Math.round((Math.min(livePosition, media.duration_secs) / media.duration_secs) * 100) : 0;
 
   return (
     <div className="notch-box media">
