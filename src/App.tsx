@@ -2,8 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { AppConfig, StateSnapshot } from "./lib/types";
 import { fire, getState, onStateChanged, updateSettings } from "./lib/tauri";
+import { resolveAccent } from "./lib/themeLoader";
+import { useThemeStyles } from "./themes/useThemeStyles";
+import ActivityReport from "./components/ActivityReport";
+import ActivitySettings from "./components/ActivitySettings";
 import GithubPanel from "./components/GithubPanel";
 import GoogleCalendarPanel from "./components/GoogleCalendarPanel";
+import CaptureSection from "./settings/CaptureSection";
 import FocusSection from "./settings/FocusSection";
 import GeneralSection from "./settings/GeneralSection";
 import NotchSection from "./settings/NotchSection";
@@ -12,12 +17,14 @@ import { SECTION_ICONS } from "./settings/icons";
 import { useUpdateStatus } from "./settings/useUpdateStatus";
 import "./App.css";
 
-type Section = "focus" | "notes" | "notch" | "general" | "github" | "google";
+type Section = "focus" | "notes" | "capture" | "notch" | "activity" | "general" | "github" | "google";
 
 const SECTIONS: { id: Section; label: string; color: string }[] = [
   { id: "focus", label: "Foco", color: "#ff9f0a" },
   { id: "notes", label: "Notas", color: "#bf5af2" },
+  { id: "capture", label: "Captura por voz", color: "#ffd60a" },
   { id: "notch", label: "Notch", color: "#ff375f" },
+  { id: "activity", label: "Atividade", color: "#64d2ff" },
   { id: "general", label: "Geral", color: "#8e8e93" },
   { id: "github", label: "GitHub", color: "#30d158" },
   { id: "google", label: "Google Agenda", color: "#0a84ff" },
@@ -31,6 +38,7 @@ export default function App() {
   const sent = useRef<AppConfig | null>(null);
   const pending = useRef(0);
   const update = useUpdateStatus();
+  const themePkg = useThemeStyles(state?.config.theme ?? "default");
 
   useEffect(() => {
     const receive = (snapshot: StateSnapshot) => {
@@ -55,17 +63,19 @@ export default function App() {
     pending.current++;
     fire(updateSettings(next).finally(() => pending.current--));
   };
-  const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
+  // "Atividade" only exists while Activity Tracking is turned on (Geral).
+  const sections = SECTIONS.filter((s) => s.id !== "activity" || state.config.activity_tracking_enabled);
+  const current = sections.find((s) => s.id === section) ?? sections[0];
 
   return (
-    <div className="settings" style={{ "--accent": state.config.accent_color } as CSSProperties}>
+    <div className="settings" style={{ "--accent": resolveAccent(themePkg, state.config.accent_color) } as CSSProperties}>
       <nav className="sidebar" aria-label="Configurações">
         <div className="brand">focusbrew</div>
-        {SECTIONS.map((s) => (
+        {sections.map((s) => (
           <button
             key={s.id}
             type="button"
-            className={s.id === section ? "nav-item active" : "nav-item"}
+            className={s.id === current.id ? "nav-item active" : "nav-item"}
             onClick={() => setSection(s.id)}
           >
             <span className="nav-glyph" style={{ background: s.color }}>
@@ -77,10 +87,11 @@ export default function App() {
       </nav>
       <main className="content">
         <h1>{current.label}</h1>
-        {section === "focus" && <FocusSection config={state.config} set={set} />}
-        {section === "notes" && <NotesSection config={state.config} set={set} />}
-        {section === "notch" && <NotchSection config={state.config} set={set} />}
-        {section === "general" && (
+        {current.id === "focus" && <FocusSection config={state.config} set={set} />}
+        {current.id === "notes" && <NotesSection config={state.config} set={set} />}
+        {current.id === "capture" && <CaptureSection config={state.config} />}
+        {current.id === "notch" && <NotchSection config={state.config} set={set} />}
+        {current.id === "general" && (
           <GeneralSection
             config={state.config}
             set={set}
@@ -88,8 +99,14 @@ export default function App() {
             update={update}
           />
         )}
-        {section === "github" && <GithubPanel state={state} />}
-        {section === "google" && <GoogleCalendarPanel state={state} />}
+        {current.id === "activity" && (
+          <>
+            <ActivityReport />
+            <ActivitySettings />
+          </>
+        )}
+        {current.id === "github" && <GithubPanel state={state} />}
+        {current.id === "google" && <GoogleCalendarPanel state={state} />}
       </main>
     </div>
   );
