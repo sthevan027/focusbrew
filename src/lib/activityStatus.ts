@@ -21,7 +21,7 @@ export function statusToMessage(status: ActivityServiceStatus): ActivityStatusMe
       };
     case "port_in_use":
       return {
-        label: "erro: porta ocupada",
+        label: "porta ocupada",
         hint: "Porta 8765 já está em uso por outro programa. Verifique %LOCALAPPDATA%\\focusbrew\\tracker.log para mais detalhes.",
       };
   }
