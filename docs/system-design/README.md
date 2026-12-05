@@ -78,10 +78,10 @@ Conclusão de capacidade: o volume é de **KB a poucos MB** por usuário. Nada a
 
 | Dado | Onde | Formato | Retenção | Escrita |
 |---|---|---|---|---|
-| Configurações | `settings.json` (config dir) | JSON | — | `fsutil::write` (atômico) |
-| Tarefas | `tasks.json` (data dir) | JSON (array) | sem limite | `fsutil::write` (atômico) |
-| Blocos e foco por dia | `activity.json` | JSON | 400 dias | `fsutil::write` (atômico) |
-| Notas | `notes.json` + `notes/images/` | JSON com `version: 1` | ≤ 1.000 notas | **tmp + rename** (`fsutil::write`) |
+| Configurações | `settings.json` (config dir) | JSON | — | `fsutil::write_atomic` |
+| Tarefas | `tasks.json` (data dir) | JSON (array) | sem limite | `fsutil::write_atomic` |
+| Blocos e foco por dia | `activity.json` | JSON | 400 dias | `fsutil::write_atomic` |
+| Notas | `notes.json` + `notes/images/` | JSON com `version: 1` | ≤ 1.000 notas | tmp + rename (manual em `notes.rs`) |
 | Tokens | keyring do SO | segredo | — | `keyring` |
 | Uso por app | `%LOCALAPPDATA%\focusbrew\activity.db` | SQLite | 90 dias | `INSERT` por segmento |
 | Logs | `data\logs` (um arquivo por dia, 7 retidos) | texto com `tracing` | 7 dias | `tracing-appender` |
@@ -116,8 +116,8 @@ Conclusão de capacidade: o volume é de **KB a poucos MB** por usuário. Nada a
 
 | # | Falha | Efeito hoje | Lacuna |
 |---|---|---|---|
-| 1 | Processo morre durante a gravação de `tasks.json`, `activity.json` ou `settings.json` | arquivo salvo com segurança (tmp+rename, `fsutil.rs`); se ilegível, movido para `*.corrupt` (`loadguard.rs`). `parse` devolve vazio para aquivos corrompidos (`unwrap_or_default`), próxima mudança salva novo arquivo | resolvido em 0.8.0 (PR #25) |
-| 2 | A gravação falha (disco cheio, antivírus, permissão) | **12 pontos** descartam o erro (`let _ =`); a UI mostra um estado que não persistiu | sem aviso; log foi adicionado em 0.8.0 (`logging.rs`, `tracing`), mas pontos com `let _ =` não registram erros ainda |
+| 1 | Processo morre durante a gravação de `tasks.json`, `activity.json` ou `settings.json` | Arquivo salvo atomicamente com `fsutil::write_atomic` (tmp+rename). Se ilegível, `loadguard::load_guarded` move para `*.corrupt-<stamp>.json` (quarentena) + `loadguard::save_unless_blocked` bloqueia gravação sobre arquivo marcado não legível (até app reiniciar e confirmar leitura segura). Parse estrito sem `unwrap_or_default`. | resolvido em 0.8.0 (PR #25) |
+| 2 | A gravação falha (disco cheio, antivírus, permissão) | Vários pontos descartam o erro (`let _ =`); a UI mostra um estado que não persistiu | sem aviso em pontos com `let _ =`; log foi adicionado em 0.8.0 (`logging.rs`, `tracing`), mas pontos não registram. **Não verificado**: exato número de pontos de gravação com erro descartado. |
 | 3 | Crash duro com bloco rodando | o tempo do bloco em curso se perde (salva ao terminar, parar ou sair normalmente) | só há tratamento para saída normal |
 | 4 | GitHub ou Google fora do ar | mantém a última lista boa e mostra o erro | ok |
 | 5 | Token do Google revogado | desconecta e pede nova conexão (0.7.0) | ok |
@@ -176,4 +176,4 @@ Nada disso existe hoje. É o que um sênior diria sobre o próximo degrau.
 
 ## Como foi levantado e o que falta
 
-Leitura de código e contagem de artefatos (06/12/2026). **Lido:** `lib.rs`, `state.rs`, `commands.rs`, `config.rs`, `tracker/{tasks,timer,activity,mod}.rs`, `notes.rs`, `google_sync.rs`, `github.rs`, `activity_tracking/client.rs`, `fsutil.rs`, `loadguard.rs`, `logging.rs`, `capture_window.rs`; no serviço, `storage.rs`, `api.rs`, `app.rs`, `recorder.rs`, `collector.rs`; front-end `lib/tauri.ts`, `widget/hooks.ts`, `src/themes/`, `CaptureWindow.tsx`. **Não li por inteiro:** `widget.rs`, `media.rs`, `alerts.rs`, `google_calendar.rs`. **Não rodei:** app, testes, build de instalador. **Contagens não verificadas:** testes do frontend (35 arquivos `.test.ts`, número de casos não contado; era 315 de 315 passaram em 0.7.1, número de caso não verificado em 0.8.0); testes do `src-tauri-service` (0 encontrados); números de atividade por app (linhas no SQLite) são estimativa. As falhas 1 e 2 foram lidas do código, não reproduzidas.
+Leitura de código e contagem de artefatos (05/12/2026 leitura; 06/12 relatório). **Lido:** `lib.rs`, `state.rs`, `commands.rs`, `config.rs`, `tracker/{tasks,timer,activity,mod}.rs`, `notes.rs`, `google_sync.rs`, `github.rs`, `activity_tracking/client.rs`, `fsutil.rs`, `loadguard.rs`, `logging.rs`, `capture_window.rs`; no serviço, `storage.rs`, `api.rs`, `app.rs`, `recorder.rs`, `collector.rs`; front-end `lib/tauri.ts`, `widget/hooks.ts`, `src/themes/`, `CaptureWindow.tsx`. **Não li por inteiro:** `widget.rs`, `media.rs`, `alerts.rs`, `google_calendar.rs`. **Rodei em 0.8.0 (commit 6e12bca na `dev`):** vitest 319/319, cargo test src-tauri 302/302. **Não rodei:** app, testes do `src-tauri-service` (36 `#[test]` encontrados em `tests/`, não executados), build de instalador. **Não verificado:** números de atividade por app (linhas no SQLite) são estimativa; exato número de pontos de gravação com erro descartado (falha 2). As falhas 1 e 2 foram lidas do código, não reproduzidas.

@@ -183,12 +183,6 @@ A caixa de captura é uma janelinha para anotar sem abrir o painel. O atalho pad
 
 A prévia mostra o que será gravado antes de você confirmar. Os minutos ficam entre 5 e 180.
 
-## Temas
-
-O focusbrew vem com um tema padrão. Em **Configurações → Temas** você escolhe entre os temas disponíveis. Cada tema muda cores, fontes, decoração do widget e sons — e tem seu próprio atalho, se houver. O primeiro tema especial é o **Abóbora**, com cores de Halloween, decoração laranja e sons sintetizados.
-
-Assim como a captura por voz, temas são desligados por padrão se você achar que não quer usar: o layout segue o padrão em **Notch → Estilo Standard**.
-
 ### Logs
 
 O app grava logs em `%LOCALAPPDATA%\sthevandev\focusbrew\data\logs` (um arquivo por dia, os 7 mais recentes). Eles trazem só ids, contagens e mensagens de erro, nunca o texto de tarefas ou notas.
@@ -221,7 +215,6 @@ Clique no ícone da bandeja (ou **Abrir configurações** no menu dele).
 |---|---|
 | **Foco** | minutos de uma tarefa nova; aviso no fim do bloco e **antes do fim**; **meta do dia**; **lembrete se ficar parado** (só das 8h às 20h) |
 | **Notas** | galeria das notas rápidas (escrever, desenhar, imagens), onde elas abrem (sobre o painel ou em janela) |
-| **Temas** | escolher entre os temas disponíveis (padrão ou Halloween); muda cores, fontes, decoração do widget e sons |
 | **Notch** | estilo Standard ou Minimal; **posição** (topo, esquerda, direita) e contagem na lateral; linha de progresso; linha RGB; cor de destaque; **controles de música**; fechar o painel fixado sozinho |
 | **Atividade** | só aparece com o Activity Tracking ligado: tempo por app (dia, semana ou mês), o limite de ocioso e por quanto tempo guardar os dados |
 | **Geral** | mostrar o widget; **monitor** do widget; **iniciar com o Windows**; **Activity Tracking** (em teste); os três atalhos; versão e **atualizações** |
