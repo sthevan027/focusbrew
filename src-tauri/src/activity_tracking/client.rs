@@ -56,9 +56,13 @@ pub struct ActivityClient {
 impl ActivityClient {
     pub fn new(port: u16) -> Self {
         ActivityClient {
-            // A short timeout keeps the UI responsive when the service is down.
+            // Separate timeouts: fast connection check + overall response timeout.
+            // On Windows, a closed port takes ~2s to get RST; connect_timeout ensures
+            // we detect "offline" (connection refused/timeout) before overall request timeout.
+            // This prevents showing "port in use" when tracker is simply off.
             client: Client::builder()
-                .timeout(Duration::from_secs(2))
+                .connect_timeout(Duration::from_millis(1500))
+                .timeout(Duration::from_secs(3))
                 .build()
                 .unwrap_or_else(|_| Client::new()),
             base_url: format!("http://127.0.0.1:{port}"),
@@ -141,9 +145,16 @@ impl ActivityClient {
                     }
                 }
             }
-            Err(_) => {
-                // Connection failed or timeout => service offline
-                classify_service_status(Err(false))
+            Err(e) => {
+                // Connection errors (refused, timeout during handshake) = offline (service not running)
+                // Other errors (incomplete response, timeout after accept) = port_in_use (something's there)
+                // Note: is_connect() covers connection refused; is_timeout() alone covers timeout after
+                // successful connect, which we want to report as port_in_use.
+                if e.is_connect() {
+                    classify_service_status(Err(false)) // offline
+                } else {
+                    classify_service_status(Err(true))  // port_in_use
+                }
             }
         }
     }
@@ -219,5 +230,58 @@ mod tests {
     fn classify_offline_connection_failed() {
         // Err(false) = timeout or connection refused
         assert_eq!(classify_service_status(Err(false)), "offline");
+    }
+
+    #[tokio::test]
+    async fn port_in_use_server_accepts_but_hangs() {
+        // Server that accepts connection but doesn't respond (timeout after connect)
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        // Spawn thread to accept connections but never respond
+        std::thread::spawn(move || {
+            let mut streams = Vec::new();
+            for stream in listener.incoming() {
+                if let Ok(s) = stream {
+                    streams.push(s);
+                    // Keep streams alive to block client timeout
+                }
+            }
+        });
+
+        // Client should detect this as port_in_use (timeout after connecting)
+        let client = ActivityClient::new(port);
+        let status = client.get_service_status().await;
+        assert_eq!(status, "port_in_use", "timeout after connect should be port_in_use");
+    }
+
+    #[tokio::test]
+    async fn port_in_use_server_responds_non_json() {
+        // Server that responds with non-JSON
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if let Ok(mut s) = stream {
+                    let _ = std::io::Write::write_all(&mut s, b"HTTP/1.1 200 OK\r\n\r\nNot JSON");
+                }
+            }
+        });
+
+        let client = ActivityClient::new(port);
+        let status = client.get_service_status().await;
+        assert_eq!(status, "port_in_use", "non-JSON response should be port_in_use");
+    }
+
+    #[tokio::test]
+    async fn closed_port_is_offline() {
+        // Port closed: connect_timeout catches this before overall request timeout,
+        // guaranteeing is_connect() error → offline classification.
+        // This prevents showing "port_in_use" when tracker is simply offline.
+        let closed_port = closed_port();
+        let client = ActivityClient::new(closed_port);
+        let status = client.get_service_status().await;
+        assert_eq!(status, "offline", "closed port should always be offline, got: {status}");
     }
 }
