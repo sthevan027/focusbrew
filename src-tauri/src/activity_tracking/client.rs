@@ -56,9 +56,13 @@ pub struct ActivityClient {
 impl ActivityClient {
     pub fn new(port: u16) -> Self {
         ActivityClient {
-            // A short timeout keeps the UI responsive when the service is down.
+            // Separate timeouts: fast connection check + overall response timeout.
+            // On Windows, a closed port takes ~2s to get RST; connect_timeout ensures
+            // we detect "offline" (connection refused/timeout) before overall request timeout.
+            // This prevents showing "port in use" when tracker is simply off.
             client: Client::builder()
-                .timeout(Duration::from_secs(2))
+                .connect_timeout(Duration::from_millis(1500))
+                .timeout(Duration::from_secs(3))
                 .build()
                 .unwrap_or_else(|_| Client::new()),
             base_url: format!("http://127.0.0.1:{port}"),
@@ -271,15 +275,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offline_connection_timeout() {
-        // Simulate offline by using a port that isn't listening and timeout happens during connect
+    async fn closed_port_is_offline() {
+        // Port closed: connect_timeout catches this before overall request timeout,
+        // guaranteeing is_connect() error → offline classification.
+        // This prevents showing "port_in_use" when tracker is simply offline.
         let closed_port = closed_port();
         let client = ActivityClient::new(closed_port);
-        // Connection will fail (refused or timeout), classification depends on error type
         let status = client.get_service_status().await;
-        // Both offline and port_in_use are acceptable for connection refused, depending on how
-        // the OS/reqwest reports it. The key distinction is port_in_use for servers that accept
-        // but don't respond (which is what the issue is about).
-        assert!(status == "offline" || status == "port_in_use", "got: {}", status);
+        assert_eq!(status, "offline", "closed port should always be offline, got: {status}");
     }
 }
