@@ -758,9 +758,9 @@ pub async fn update_activity_config(
 }
 
 #[tauri::command]
-pub async fn get_activity_service_status(shared: State<'_, Shared>) -> Result<bool, String> {
+pub async fn get_activity_service_status(shared: State<'_, Shared>) -> Result<String, String> {
     activity_enabled(&shared)?;
-    Ok(ActivityClient::new(ACTIVITY_PORT).health().await)
+    Ok(ActivityClient::new(ACTIVITY_PORT).get_service_status().await.to_string())
 }
 
 #[cfg(test)]

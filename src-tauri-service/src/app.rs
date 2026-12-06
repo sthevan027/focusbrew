@@ -65,7 +65,17 @@ pub async fn start_http(state: AppState) -> Result<(), String> {
     let port = port();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
-        .map_err(|e| format!("cannot bind 127.0.0.1:{port}: {e}"))?;
+        .map_err(|e| {
+            let msg = if port == DEFAULT_PORT && e.kind() == std::io::ErrorKind::AddrInUse {
+                format!(
+                    "Port {port} is already in use by another program. Activity tracking cannot start.\n\
+                     To use a different port, set environment variable: set {PORT_ENV}=<port>"
+                )
+            } else {
+                format!("cannot bind 127.0.0.1:{port}: {e}")
+            };
+            msg
+        })?;
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, build_router(state)).await {
             log::write(&format!("HTTP server stopped: {e}"));

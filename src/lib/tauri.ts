@@ -117,4 +117,4 @@ export const getActivityReport = (from: Date, to: Date) =>
 export const getActivityConfig = () => invoke<ActivityConfig>("get_activity_config");
 export const updateActivityConfig = (patch: { idleThresholdMinutes?: number; retentionDays?: number }) =>
   invoke<ActivityConfig>("update_activity_config", patch);
-export const getActivityServiceStatus = () => invoke<boolean>("get_activity_service_status");
+export const getActivityServiceStatus = () => invoke<"online" | "offline" | "port_in_use">("get_activity_service_status");
