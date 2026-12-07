@@ -7,13 +7,13 @@ const RETENTION_OPTIONS = [30, 90, 180];
 export default function ActivitySettings() {
   const [config, setConfig] = useState<ActivityConfig | null>(null);
   const [idle, setIdle] = useState(10);
-  const [running, setRunning] = useState<boolean | null>(null);
+  const [running, setRunning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     getActivityServiceStatus()
       .then(setRunning)
-      .catch(() => setRunning(false));
+      .catch(() => setRunning("offline"));
     getActivityConfig()
       .then((c) => {
         setConfig(c);
@@ -34,7 +34,7 @@ export default function ActivitySettings() {
   return (
     <section className="activity-settings">
       <h2>Rastreamento de atividade</h2>
-      <p className="activity-muted">Serviço: {running === null ? "verificando…" : running ? "ativo" : "offline"}</p>
+      <p className="activity-muted">Serviço: {running === null ? "verificando…" : running === "online" ? "ativo" : "offline"}</p>
       <label className="activity-setting">
         <span>Considerar ocioso após {idle} min sem uso</span>
         <input
