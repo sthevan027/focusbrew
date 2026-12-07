@@ -1,5 +1,4 @@
 #Requires -Version 5.0
-#Requires -RunAsAdministrator
 
 <#
 .SYNOPSIS
@@ -39,6 +38,16 @@ function Test-CommandExists {
     return $?
 }
 
+function Request-Admin {
+    param([string]$Message)
+    if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] "Administrator")) {
+        Write-Host "`n$Message requires administrator privileges." -ForegroundColor Yellow
+        Write-Host "Re-running with elevation..." -ForegroundColor Yellow
+        Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" $args" -Verb RunAs
+        exit
+    }
+}
+
 # Main setup
 Write-Header "FocusBrew Development Environment Setup"
 
@@ -49,42 +58,31 @@ if (Test-CommandExists "rustc") {
     Write-Success "Rust already installed: $version"
     Write-Info "To update: rustup update"
 } else {
-    Write-Info "Installing Rust via rustup..."
+    Write-Info "Installing Rust 1.100.0 via rustup..."
     $rustupPath = "$env:TEMP\rustup-init.exe"
     Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $rustupPath
     & $rustupPath -y --default-toolchain "1.100.0" --profile minimal
     $env:Path += ";$env:USERPROFILE\.cargo\bin"
-    Write-Success "Rust installed"
+    Write-Success "Rust 1.100.0 installed"
     Write-Info "Run 'rustc --version' in a new terminal to verify"
 }
 
-# 2. Visual Studio Build Tools with C++ Workload
-Write-Header "2. Checking Visual Studio Build Tools"
-$vsPath = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
-if (Test-Path $vsPath) {
-    Write-Success "Visual Studio Build Tools already installed"
-    Write-Info "Location: $vsPath"
+# 2. Node.js & npm (required for Bun)
+Write-Header "2. Checking Node.js & npm"
+if (Test-CommandExists "node" -and (Test-CommandExists "npm")) {
+    $nodeVersion = & node --version
+    Write-Success "Node.js already installed: $nodeVersion"
 } else {
-    Write-Info "Installing Visual Studio Build Tools 2022 with C++ workload..."
-    Write-Info "(This may take several minutes...)"
+    Write-Info "Installing Node.js via winget..."
+    & winget install --id OpenJS.NodeJS -e --silent --accept-source-agreements --accept-package-agreements
 
-    $vsBootstrapper = "$env:TEMP\vs_buildtools.exe"
-    $vsUrl = "https://aka.ms/vs/17/release/vs_buildtools.exe"
+    # Refresh PATH for current session
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
 
-    Invoke-WebRequest -Uri $vsUrl -OutFile $vsBootstrapper
-
-    & $vsBootstrapper `
-        --norestart `
-        --wait `
-        --add "Microsoft.VisualStudio.Workload.VCTools" `
-        --add "Microsoft.VisualStudio.Component.VC.CMake.Project" `
-        --includeRecommended
-
-    if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 3010) {
-        Write-Success "Visual Studio Build Tools installed"
-        Write-Info "A system restart may be required for full functionality"
+    if (Test-CommandExists "node") {
+        Write-Success "Node.js installed"
     } else {
-        Write-Host "Visual Studio installation exited with code $LASTEXITCODE" -ForegroundColor Yellow
+        throw "Failed to install Node.js or it's not in PATH. Please install manually."
     }
 }
 
@@ -96,40 +94,99 @@ if (Test-CommandExists "bun") {
         Write-Success "Bun 1.4.5 already installed"
     } else {
         Write-Info "Bun $version installed, but 1.4.5 required"
-        Write-Info "Installing Bun 1.4.5 via npm..."
-        npm install -g bun@1.4.5
+        Write-Info "Installing Bun 1.4.5..."
+        Invoke-WebRequest -Uri "https://bun.sh/install.ps1" -OutFile "$env:TEMP\bun-install.ps1"
+        & "$env:TEMP\bun-install.ps1" -Version "1.4.5"
         Write-Success "Bun 1.4.5 installed"
     }
 } else {
-    Write-Info "Installing Bun 1.4.5..."
-    npm install -g bun@1.4.5
-    $env:Path += ";$env:APPDATA\npm"
+    Write-Info "Installing Bun 1.4.5 via official installer..."
+    Invoke-WebRequest -Uri "https://bun.sh/install.ps1" -OutFile "$env:TEMP\bun-install.ps1"
+    & "$env:TEMP\bun-install.ps1" -Version "1.4.5"
     Write-Success "Bun 1.4.5 installed"
     Write-Info "Run 'bun --version' in a new terminal to verify"
 }
 
-# 4. WebView2 Runtime
+# 4. Visual Studio Build Tools with C++ Workload
+Write-Header "4. Checking Visual Studio Build Tools"
+
+# Use vswhere to detect C++ tools
+$vswherePath = "$env:ProgramFiles\Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path $vswherePath)) {
+    # Try common alternative path
+    $vswherePath = "C:\Program Files\Microsoft Visual Studio\Installer\vswhere.exe"
+}
+
+$hasCppTools = $false
+if (Test-Path $vswherePath) {
+    $instances = & $vswherePath -products "*" -requires "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" -format json | ConvertFrom-Json
+    if ($instances -and $instances.Count -gt 0) {
+        $hasCppTools = $true
+        $instance = $instances | Select-Object -First 1
+        Write-Success "Visual Studio with C++ tools found: $($instance.displayName)"
+    }
+}
+
+if (-not $hasCppTools) {
+    Request-Admin "Visual Studio Build Tools installation"
+
+    Write-Info "Installing Visual Studio Build Tools 2022 with C++ workload..."
+    Write-Info "(This may take several minutes...)"
+
+    $vsBootstrapper = "$env:TEMP\vs_buildtools.exe"
+    $vsUrl = "https://aka.ms/vs/17/release/vs_buildtools.exe"
+
+    Invoke-WebRequest -Uri $vsUrl -OutFile $vsBootstrapper -UseBasicParsing
+
+    $exitCode = (Start-Process $vsBootstrapper -ArgumentList `
+        "--norestart", `
+        "--wait", `
+        "--add", "Microsoft.VisualStudio.Workload.VCTools", `
+        "--add", "Microsoft.VisualStudio.Component.VC.CMake.Project", `
+        "--includeRecommended" `
+        -PassThru -NoNewWindow).ExitCode
+
+    if ($exitCode -eq 0 -or $exitCode -eq 3010) {
+        Write-Success "Visual Studio Build Tools installed"
+        if ($exitCode -eq 3010) {
+            Write-Info "A system restart is recommended to complete installation"
+        }
+    } else {
+        Write-Host "Visual Studio installation exited with code $exitCode" -ForegroundColor Yellow
+    }
+}
+
+# 5. WebView2 Runtime
 if (-not $SkipWebView2Check) {
-    Write-Header "4. Checking WebView2 Runtime"
-    $webview2Path = @(
-        "HKCU:\Software\Microsoft\Edge\IEExePath",
-        "HKLM:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}\pv"
-    )
+    Write-Header "5. Checking WebView2 Runtime"
 
     $webview2Found = $false
-    foreach ($path in $webview2Path) {
+    $webview2Version = $null
+
+    $regPaths = @(
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        "HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    )
+
+    foreach ($path in $regPaths) {
         if (Test-Path $path) {
-            $webview2Found = $true
-            break
+            try {
+                $pv = (Get-ItemProperty $path -Name "pv" -ErrorAction SilentlyContinue).pv
+                if ($pv -and $pv -ne "0.0.0.0") {
+                    $webview2Found = $true
+                    $webview2Version = $pv
+                    break
+                }
+            } catch {}
         }
     }
 
     if ($webview2Found) {
-        Write-Success "WebView2 Runtime already installed"
+        Write-Success "WebView2 Runtime installed: $webview2Version"
     } else {
-        Write-Info "WebView2 Runtime not detected."
-        Write-Info "Download it from: https://developer.microsoft.com/en-us/microsoft-edge/webview2/"
-        Write-Info "(Windows Update often installs it automatically)"
+        Write-Host "⚠ WebView2 Runtime not detected." -ForegroundColor Yellow
+        Write-Info "Download from: https://developer.microsoft.com/en-us/microsoft-edge/webview2/"
+        Write-Info "Windows Update often installs it automatically"
     }
 }
 
@@ -138,12 +195,13 @@ Write-Host @"
 Your environment is ready for FocusBrew development.
 
 Next steps:
-  1. Run 'bun install' to install dependencies
-  2. Run 'bun run tauri dev' to start development server
-  3. For the Activity Tracker service, see README.md
+  1. Close and reopen your terminal to refresh PATH
+  2. Run 'bun install' to install dependencies
+  3. Run 'bun run tauri dev' to start development server
+  4. For the Activity Tracker service, see README.md
 
 If you encounter any issues:
-  - Restart your terminal or computer to apply path changes
-  - Check that rustc, bun, and npm are in your PATH
+  - Verify rustc, bun, and npm are in your PATH: Get-Command rustc, bun, npm
   - Ensure Visual Studio Build Tools C++ workload is fully installed
+  - Restart your computer if VS installation exited with code 3010
 "@ -ForegroundColor Green
