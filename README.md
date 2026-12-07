@@ -333,6 +333,27 @@ e a grade de atividade.
 Pré-requisitos: [Rust](https://www.rust-lang.org/tools/install) + o Visual
 Studio Build Tools com o workload "Desktop development with C++" (veja os
 [pré-requisitos do Tauri](https://tauri.app/start/prerequisites/)) e o [Bun](https://bun.sh).
+As versões estão fixadas em `rust-toolchain.toml` e `package.json` para garantir
+o mesmo ambiente em qualquer máquina.
+
+### Setup automático do ambiente
+
+Numa máquina Windows nova, rode:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/setup-dev.ps1
+```
+
+O script instala Rust, Visual Studio Build Tools com o workload C++, Bun e
+verifica o WebView2 Runtime. É idempotente: se algo já está instalado, pula
+esse passo. Depois:
+
+```bash
+bun install
+bun run tauri dev      # app em desenvolvimento
+```
+
+### Comandos de desenvolvimento
 
 ```bash
 bun install
