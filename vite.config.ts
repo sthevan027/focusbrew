@@ -12,6 +12,7 @@ export default defineConfig(() => ({
   // Vitest empties .css files it does not process; the theme packages are read as text in tests.
   test: {
     css: { include: [/theme\.css/] },
+    exclude: ["site/**"],
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
