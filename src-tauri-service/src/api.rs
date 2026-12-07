@@ -147,10 +147,11 @@ async fn post_config(
     Ok(Json(config_json(&config)))
 }
 
-async fn get_health(State(state): State<AppState>) -> Json<Value> {
+async fn get_health(State(_state): State<AppState>) -> Json<Value> {
     Json(json!({
         "status": "ok",
-        "uptime_secs": state.started.elapsed().as_secs(),
-        "version": "1.0.0"
+        "uptime_secs": _state.started.elapsed().as_secs(),
+        "version": "1.0.0",
+        "service": "focusbrew-tracker"
     }))
 }

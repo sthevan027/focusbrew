@@ -9,6 +9,10 @@ on:
     branches:
       - dev
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: windows-latest
@@ -50,7 +54,9 @@ jobs:
         run: cargo test --manifest-path src-tauri-service/Cargo.toml --locked
 
       - name: Install site dependencies
-        run: bun install --frozen-lockfile --cwd site
+        run: bun install --frozen-lockfile
+        working-directory: site
 
       - name: Run site tests (vitest)
-        run: bun run test --filter site
+        run: bun run test
+        working-directory: site

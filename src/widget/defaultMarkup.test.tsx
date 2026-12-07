@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AppConfig, MediaView, StateSnapshot, Task, TimerView } from "../lib/types";
 import Notch from "./Notch";
@@ -122,6 +122,11 @@ describe("marcação do tema padrão (sem tema escolhido)", () => {
   });
 
   it("só música: caixa de mídia com capa, progresso e controles", () => {
-    expect(renderToStaticMarkup(<MediaBox media={media} />)).toMatchSnapshot();
+    // Control time to ensure consistent snapshot: 30s / 300s = 10%
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const html = renderToStaticMarkup(<MediaBox media={media} />);
+    vi.useRealTimers();
+    expect(html).toMatchSnapshot();
   });
 });
