@@ -46,8 +46,10 @@
   text-align: left;
   cursor: pointer;
 }
-.settings .nav-item:hover {
-  background: #232326;
+@media (hover: hover) and (pointer: fine) {
+  .settings .nav-item:hover {
+    background: #232326;
+  }
 }
 .settings .nav-item.active {
   background: var(--accent);
@@ -236,8 +238,10 @@
   font-size: 13px;
   cursor: pointer;
 }
-.settings .update-button:hover:not(:disabled) {
-  background: #38383c;
+@media (hover: hover) and (pointer: fine) {
+  .settings .update-button:hover:not(:disabled) {
+    background: #38383c;
+  }
 }
 .settings .update-button:focus-visible {
   outline: none;
@@ -344,8 +348,10 @@
   font: inherit;
   cursor: pointer;
 }
-.settings .github-panel button:hover {
-  background: #38383c;
+@media (hover: hover) and (pointer: fine) {
+  .settings .github-panel button:hover {
+    background: #38383c;
+  }
 }
 .settings .github-panel button:disabled {
   opacity: 0.6;
@@ -422,6 +428,55 @@
 .settings .notes-open strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings .notes-open span { color: #8a8a90; font-size: 11px; }
 .settings .notes-del { position: absolute; top: 6px; right: 8px; border: none; background: #000a; border-radius: 6px; color: #fff; width: 20px; height: 20px; cursor: pointer; opacity: 0; }
-.settings .notes-card:hover .notes-del, .settings .notes-del:focus-visible { opacity: 1; }
+.settings .notes-del:focus-visible { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .settings .notes-card:hover .notes-del { opacity: 1; }
+}
 .settings .notes-confirm { position: absolute; top: 6px; right: 6px; display: flex; gap: 8px; align-items: center; background: #000c; border-radius: 6px; padding: 2px 8px; font-size: 12px; }
 .settings .notes-confirm button { border: none; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+
+/* Atividade: relatório por app e configurações do serviço de rastreamento */
+.settings .activity-report,
+.settings .activity-settings { display: flex; flex-direction: column; gap: 14px; margin-bottom: 24px; }
+.settings .activity-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.settings .activity-periods { display: flex; gap: 6px; flex-wrap: wrap; }
+.settings .activity-periods button { border: 1px solid #ffffff1f; background: #ffffff0d; color: inherit; font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 8px; cursor: pointer; }
+.settings .activity-periods button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.settings .activity-range { display: flex; gap: 6px; }
+.settings .activity-range input { background: #ffffff0d; color: inherit; border: 1px solid #ffffff1f; border-radius: 6px; padding: 4px 6px; font: inherit; }
+.settings .activity-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.settings .activity-summary div { background: #ffffff0d; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.settings .activity-summary span { font-size: 12px; color: #8a8a90; }
+.settings .activity-summary strong { font-size: 18px; font-weight: 600; }
+.settings .activity-chart { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.settings .activity-chart li { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 13px; padding: 4px 0; border-bottom: 1px solid #ffffff0d; }
+.settings .activity-bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d0d0d5; }
+.settings .activity-bar-value { font-size: 15px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.settings .activity-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.settings .activity-table th, .settings .activity-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ffffff14; }
+.settings .activity-table th button { background: none; border: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer; padding: 0; }
+.settings .activity-showall { font-size: 12px; color: #8a8a90; display: flex; gap: 6px; align-items: center; }
+.settings .activity-setting { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px; }
+.settings .activity-setting input[type="range"] { flex: 0 0 200px; accent-color: var(--accent); }
+.settings .activity-setting select { background: #ffffff0d; color: inherit; border: 1px solid #ffffff1f; border-radius: 6px; padding: 4px 6px; font: inherit; }
+.settings .activity-muted { color: #8a8a90; font-size: 13px; margin: 0; }
+.settings .activity-warning { color: #ff9f0a; font-size: 13px; margin: 0; }
+
+/* ---- keyboard focus: one visible ring for everything reachable by Tab
+   (accent, 2px, offset 2px). Only :focus-visible, so mouse clicks stay clean.
+   Text inputs and textareas are left out: they match :focus-visible on click
+   too, and already mark focus with their own border. ---- */
+.settings :is(
+  button,
+  a[href],
+  input:is([type="checkbox"], [type="radio"], [type="range"], [type="button"]),
+  select,
+  summary,
+  [role="button"],
+  [role="tab"],
+  [role="option"],
+  [tabindex]:not([tabindex="-1"])
+):focus-visible {
+  outline: 2px solid var(--accent, #0a84ff);
+  outline-offset: 2px;
+}

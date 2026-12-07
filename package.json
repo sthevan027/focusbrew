@@ -1,8 +1,8 @@
 {
   "name": "focusbrew",
   "private": true,
-  "version": "0.6.1",
-  "description": "Tray app that shows when you're deep in AI-assisted dev work and locks in focus mode",
+  "version": "0.8.0",
+  "description": "Daily task tracker: top-of-screen widget with focus timer, quick notes, GitHub and Google Calendar. Windows (Tauri + React)",
   "license": "MIT",
   "author": "Sthevan Santos",
   "repository": {
@@ -33,7 +33,7 @@
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16",
+    "vite": "^8.3.5",
     "vitest": "^5.0.3"
   }
 }

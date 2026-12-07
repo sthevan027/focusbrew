@@ -2,6 +2,7 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::activity_tracking::{self, client::ActivityClient, models::{ActivityReport, ConfigResponse, ConfigUpdate}};
 use crate::config::{self, AppConfig};
 use crate::github;
 use crate::google_calendar;
@@ -45,7 +46,7 @@ pub async fn media_previous() -> Result<(), String> {
 
 /// Locks the state, runs `change`, saves tasks/log and publishes the result.
 /// Every task and timer command has this shape.
-fn apply<T>(
+pub(crate) fn apply<T>(
     app: &AppHandle,
     shared: &Shared,
     change: impl FnOnce(&mut AppState, i64, &str) -> T,
@@ -192,9 +193,12 @@ pub fn set_shortcut(
         shortcuts::Action::Toggle => state.config.shortcut_toggle = text,
         shortcuts::Action::Panel => state.config.shortcut_panel = text,
         shortcuts::Action::Note => state.config.shortcut_note = text,
+        // Capture's key is changed through its own command: accepting it here
+        // could register it while capture is disabled.
+        shortcuts::Action::Capture => unreachable!("\"capture\" is refused by the match above"),
     }
     state.shortcut_warning = None;
-    let _ = config::save(&state.config);
+    crate::logging::log_io("save settings", config::save(&state.config));
     sync_ui(&app, &state);
     Ok(StateSnapshot::from(&*state))
 }
@@ -208,7 +212,7 @@ pub fn set_launch_at_login(
     autostart::set(enabled)?;
     let mut state = shared.lock();
     state.config.launch_at_login = enabled;
-    let _ = config::save(&state.config);
+    crate::logging::log_io("save settings", config::save(&state.config));
     sync_ui(&app, &state);
     Ok(StateSnapshot::from(&*state))
 }
@@ -234,9 +238,11 @@ pub fn update_settings(
     config.shortcut_toggle = state.config.shortcut_toggle.clone();
     config.shortcut_panel = state.config.shortcut_panel.clone();
     config.shortcut_note = state.config.shortcut_note.clone();
+    config.capture_enabled = state.config.capture_enabled;
+    config.shortcut_capture = state.config.shortcut_capture.clone();
     config.launch_at_login = state.config.launch_at_login;
     state.config = config;
-    let _ = config::save(&state.config);
+    crate::logging::log_io("save settings", config::save(&state.config));
     sync_ui(&app, &state);
     StateSnapshot::from(&*state)
 }
@@ -249,7 +255,7 @@ pub async fn save_github_token(token: String, shared: State<'_, Shared>) -> Resu
     state.config.github_login = Some(login.clone());
     // Pasting a token is an explicit choice: use it instead of gh's login.
     state.config.github_use_gh = false;
-    let _ = config::save(&state.config);
+    crate::logging::log_io("save settings", config::save(&state.config));
     Ok(login)
 }
 
@@ -264,9 +270,10 @@ const GOOGLE_CLIENT_ID: &str = "10792334375-halgr8bommvuu24vlt51ljksdh1llo5s.app
 pub async fn google_connect(app: AppHandle, shared: State<'_, Shared>) -> Result<StateSnapshot, String> {
     let redirect_uri = format!("http://127.0.0.1:{GOOGLE_OAUTH_PORT}/callback");
     let pair = google_calendar::generate_pkce();
-    let url = google_calendar::authorize_url(&pair.challenge, &redirect_uri, GOOGLE_CLIENT_ID);
+    let oauth_state = google_calendar::generate_state();
+    let url = google_calendar::authorize_url(&pair.challenge, &redirect_uri, GOOGLE_CLIENT_ID, &oauth_state);
     app.opener().open_url(&url, None::<&str>).map_err(|e| e.to_string())?;
-    let code = tauri::async_runtime::spawn_blocking(move || google_calendar::listen_for_code(GOOGLE_OAUTH_PORT))
+    let code = tauri::async_runtime::spawn_blocking(move || google_calendar::listen_for_code(GOOGLE_OAUTH_PORT, &oauth_state))
         .await
         .map_err(|e| e.to_string())??;
     let tokens = google_calendar::exchange_code(&code, &pair.verifier, &redirect_uri, GOOGLE_CLIENT_ID).await?;
@@ -277,7 +284,7 @@ pub async fn google_connect(app: AppHandle, shared: State<'_, Shared>) -> Result
     state.config.google_connected = true;
     state.google_access_token = Some(tokens.access_token);
     state.google_error = None;
-    let _ = config::save(&state.config);
+    crate::logging::log_io("save settings", config::save(&state.config));
     let snapshot = StateSnapshot::from(&*state);
     sync_ui(&app, &state);
     Ok(snapshot)
@@ -288,7 +295,7 @@ pub fn google_disconnect(app: AppHandle, shared: State<'_, Shared>) -> StateSnap
     let _ = google_calendar::clear_refresh_token();
     let mut state = shared.lock();
     state.disconnect_google();
-    let _ = config::save(&state.config);
+    crate::logging::log_io("save settings", config::save(&state.config));
     let snapshot = StateSnapshot::from(&*state);
     sync_ui(&app, &state);
     snapshot
@@ -465,7 +472,7 @@ pub async fn connect_github_with_gh(shared: State<'_, Shared>) -> Result<String,
     let mut state = shared.lock();
     state.config.github_login = Some(login.clone());
     state.config.github_use_gh = true;
-    let _ = config::save(&state.config);
+    crate::logging::log_io("save settings", config::save(&state.config));
     Ok(login)
 }
 
@@ -482,7 +489,7 @@ pub fn clear_github_token(shared: State<'_, Shared>) -> Result<(), String> {
     state.github_items.clear();
     state.github_days.clear();
     state.github_events.clear();
-    let _ = config::save(&state.config);
+    crate::logging::log_io("save settings", config::save(&state.config));
     Ok(())
 }
 
@@ -615,10 +622,35 @@ pub struct ImagePayload {
     pub data_base64: String,
 }
 
+/// Paths of the last files dropped on a window, as reported by the OS drag-and-drop
+/// event. `read_image_file` only reads from this list, so the front end cannot ask
+/// for an arbitrary file on disk.
+#[derive(Default)]
+pub struct DroppedPaths(pub std::sync::Mutex<Vec<std::path::PathBuf>>);
+
+impl DroppedPaths {
+    /// Replaces the list with the paths of a new drop.
+    pub fn record(&self, paths: &[std::path::PathBuf]) {
+        if let Ok(mut list) = self.0.lock() {
+            *list = paths.to_vec();
+        }
+    }
+
+    fn contains(&self, path: &std::path::Path) -> bool {
+        self.0.lock().map(|list| list.iter().any(|p| p == path)).unwrap_or(false)
+    }
+}
+
 /// An image file dropped on the note (the path comes from the OS drag-and-drop).
 #[tauri::command]
-pub fn read_image_file(path: String) -> Result<ImagePayload, String> {
-    let path = std::path::PathBuf::from(path);
+pub fn read_image_file(path: String, dropped: State<'_, DroppedPaths>) -> Result<ImagePayload, String> {
+    read_dropped_image(&dropped, std::path::PathBuf::from(path))
+}
+
+fn read_dropped_image(dropped: &DroppedPaths, path: std::path::PathBuf) -> Result<ImagePayload, String> {
+    if !dropped.contains(&path) {
+        return Err("arquivo não veio de um arrastar e soltar".to_string());
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -654,4 +686,142 @@ pub fn close_note_window(app: AppHandle) {
 #[tauri::command]
 pub fn set_note_overlay_open(open: bool) {
     note_window::set_overlay_open(open);
+}
+
+// ---- Activity Tracking: reads and settings come from the tracker service on 127.0.0.1 ----
+
+const ACTIVITY_PORT: u16 = 8765;
+
+#[derive(serde::Serialize)]
+pub struct ActivityReportDto {
+    pub apps: Vec<ActivityReport>,
+    pub idle_seconds: u32,
+}
+
+fn parse_instant(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .map_err(|_| format!("invalid date: {raw}"))
+}
+
+/// Every call to the service goes through here: with Activity Tracking off
+/// nothing is sent to 127.0.0.1.
+fn ensure_activity_enabled(config: &AppConfig) -> Result<(), String> {
+    if config.activity_tracking_enabled {
+        Ok(())
+    } else {
+        Err("Activity Tracking está desligado nas Configurações".to_string())
+    }
+}
+
+fn activity_enabled(shared: &Shared) -> Result<(), String> {
+    ensure_activity_enabled(&shared.lock().config)
+}
+
+/// Active time per app in `[from, to)`. Missing bounds default to today (local) through tomorrow.
+#[tauri::command]
+pub async fn get_activity_report(
+    from: Option<String>,
+    to: Option<String>,
+    shared: State<'_, Shared>,
+) -> Result<ActivityReportDto, String> {
+    activity_enabled(&shared)?;
+    let client = ActivityClient::new(ACTIVITY_PORT);
+    let from = match from {
+        Some(raw) => parse_instant(&raw)?,
+        None => activity_tracking::local_midnight(chrono::Local::now().date_naive()),
+    };
+    let to = match to {
+        Some(raw) => parse_instant(&raw)?,
+        None => chrono::Utc::now() + chrono::Duration::days(1),
+    };
+    let res = client.get_activities(from, to).await?;
+    Ok(ActivityReportDto { apps: res.data, idle_seconds: res.idle_seconds })
+}
+
+#[tauri::command]
+pub async fn get_activity_config(shared: State<'_, Shared>) -> Result<ConfigResponse, String> {
+    activity_enabled(&shared)?;
+    ActivityClient::new(ACTIVITY_PORT).get_config().await
+}
+
+/// Either value may be omitted; the service clamps idle to 1–60 and retention to 30–365.
+#[tauri::command]
+pub async fn update_activity_config(
+    idle_threshold_minutes: Option<u32>,
+    retention_days: Option<u32>,
+    shared: State<'_, Shared>,
+) -> Result<ConfigResponse, String> {
+    activity_enabled(&shared)?;
+    let update = ConfigUpdate { idle_threshold_minutes, retention_days };
+    ActivityClient::new(ACTIVITY_PORT).set_config(update).await
+}
+
+#[tauri::command]
+pub async fn get_activity_service_status(shared: State<'_, Shared>) -> Result<String, String> {
+    activity_enabled(&shared)?;
+    Ok(ActivityClient::new(ACTIVITY_PORT).get_service_status().await.to_string())
+}
+
+#[cfg(test)]
+mod activity_flag_tests {
+    use super::*;
+
+    #[test]
+    fn the_service_is_not_called_while_activity_tracking_is_off() {
+        let mut config = AppConfig::default();
+        assert!(ensure_activity_enabled(&config).is_err());
+        config.activity_tracking_enabled = true;
+        assert!(ensure_activity_enabled(&config).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod dropped_image_tests {
+    use super::*;
+
+    fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("focusbrew-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_path_outside_the_dropped_list_is_refused() {
+        let file = temp_file("secret.png", b"png");
+        let dropped = DroppedPaths::default();
+        assert!(read_dropped_image(&dropped, file.clone()).is_err());
+        dropped.record(&[std::path::PathBuf::from("/other/place.png")]);
+        assert!(read_dropped_image(&dropped, file).is_err());
+    }
+
+    #[test]
+    fn a_dropped_path_is_read() {
+        let file = temp_file("photo.PNG", b"png-bytes");
+        let dropped = DroppedPaths::default();
+        dropped.record(&[file.clone()]);
+        let payload = read_dropped_image(&dropped, file).unwrap();
+        assert_eq!(payload.ext, "png");
+        assert_eq!(payload.data_base64, B64.encode(b"png-bytes"));
+    }
+
+    #[test]
+    fn a_new_drop_replaces_the_previous_list() {
+        let first = temp_file("a.png", b"a");
+        let second = temp_file("b.png", b"b");
+        let dropped = DroppedPaths::default();
+        dropped.record(&[first.clone()]);
+        dropped.record(&[second]);
+        assert!(read_dropped_image(&dropped, first).is_err());
+    }
+
+    #[test]
+    fn a_dropped_file_with_a_non_image_extension_is_still_refused() {
+        let file = temp_file("notes.txt", b"hello");
+        let dropped = DroppedPaths::default();
+        dropped.record(&[file.clone()]);
+        assert!(read_dropped_image(&dropped, file).is_err());
+    }
 }
