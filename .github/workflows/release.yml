@@ -69,15 +69,23 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
       - name: Generate ephemeral signing key
+        id: signingkey
         shell: powershell
         run: |
-          bun x @tauri-apps/cli signer generate --ci -w "$env:RUNNER_TEMP\signer.key" -p ""
+          $password = [guid]::NewGuid().ToString()
+          $keyPath = "$env:RUNNER_TEMP\signer.key"
+          bun x @tauri-apps/cli signer generate --ci -w $keyPath -p $password
+
+          # Read key content and output for next step
+          $keyContent = Get-Content -Raw $keyPath
+          "key_content=$keyContent" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "key_password=$password" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Build release (test mode, unsigned)
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY_PATH: ${{ env.RUNNER_TEMP }}\signer.key
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.signingkey.outputs.key_content }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ steps.signingkey.outputs.key_password }}
         run: |
           bun run dist
 
