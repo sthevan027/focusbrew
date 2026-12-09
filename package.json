@@ -17,7 +17,9 @@
     "tauri": "tauri",
     "dist": "tauri build",
     "dist:signed": "tauri build --config src-tauri/tauri.signing.conf.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "version:bump": "bun run tools/bump-version.ts",
+    "version:check": "bun run tools/bump-version.ts --check"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.2",
