@@ -15,6 +15,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$scriptArgs = $args
 
 function Write-Header {
     param([string]$Message)
@@ -43,7 +44,7 @@ function Request-Admin {
     if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] "Administrator")) {
         Write-Host "`n$Message requires administrator privileges." -ForegroundColor Yellow
         Write-Host "Re-running with elevation..." -ForegroundColor Yellow
-        Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" $args" -Verb RunAs
+        Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" $scriptArgs" -Verb RunAs
         exit
     }
 }
@@ -111,10 +112,10 @@ if (Test-CommandExists "bun") {
 Write-Header "4. Checking Visual Studio Build Tools"
 
 # Use vswhere to detect C++ tools
-$vswherePath = "$env:ProgramFiles\Microsoft Visual Studio\Installer\vswhere.exe"
+$vswherePath = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswherePath)) {
-    # Try common alternative path
-    $vswherePath = "C:\Program Files\Microsoft Visual Studio\Installer\vswhere.exe"
+    # Try 64-bit alternative path
+    $vswherePath = "$env:ProgramFiles\Microsoft Visual Studio\Installer\vswhere.exe"
 }
 
 $hasCppTools = $false
@@ -144,7 +145,7 @@ if (-not $hasCppTools) {
         "--add", "Microsoft.VisualStudio.Workload.VCTools", `
         "--add", "Microsoft.VisualStudio.Component.VC.CMake.Project", `
         "--includeRecommended" `
-        -PassThru -NoNewWindow).ExitCode
+        -Wait -PassThru -NoNewWindow).ExitCode
 
     if ($exitCode -eq 0 -or $exitCode -eq 3010) {
         Write-Success "Visual Studio Build Tools installed"
@@ -152,7 +153,7 @@ if (-not $hasCppTools) {
             Write-Info "A system restart is recommended to complete installation"
         }
     } else {
-        Write-Host "Visual Studio installation exited with code $exitCode" -ForegroundColor Yellow
+        throw "Visual Studio Build Tools installation failed with exit code $exitCode"
     }
 }
 
