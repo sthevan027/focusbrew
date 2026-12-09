@@ -1,0 +1,272 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "tools/**"
+      - "src-tauri/tauri*.json"
+  workflow_dispatch:
+
+env:
+  RUST_BACKTRACE: 1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  dry-run:
+    # Test mode: PR changes, workflow_dispatch, or manual trigger
+    if: github.event_name != 'push' || github.ref_type != 'tag'
+    name: Test Release Build
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Cache Rust & Bun
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            src-tauri-service
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run vitest
+        run: bun run test
+
+      - name: Check TypeScript
+        run: bunx tsc --noEmit
+
+      - name: Run Tauri tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Run Tracker service tests
+        run: cargo test --manifest-path src-tauri-service/Cargo.toml --locked
+
+      - name: Get version from package.json
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(jq -r '.version' package.json)
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Generate ephemeral signing key
+        id: signingkey
+        shell: powershell
+        run: |
+          $password = [guid]::NewGuid().ToString()
+          $keyPath = "$env:RUNNER_TEMP\signer.key"
+          bun x @tauri-apps/cli signer generate --ci -w $keyPath -p $password
+
+          # Read key content and output for next step
+          $keyContent = Get-Content -Raw $keyPath
+          "key_content=$keyContent" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "key_password=$password" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build release (test mode, unsigned)
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.signingkey.outputs.key_content }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ steps.signingkey.outputs.key_password }}
+        run: |
+          bun run dist
+
+      - name: Generate latest.json
+        shell: bash
+        run: |
+          bun run tools/make-latest-json.ts "${{ steps.version.outputs.version }}" "Test release (unsigned)"
+
+      - name: Upload test artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-release-${{ steps.version.outputs.version }}
+          path: |
+            src-tauri/target/release/bundle/nsis/focusbrew_*_x64-setup.exe
+            src-tauri/target/release/bundle/nsis/focusbrew_*_x64-setup.exe.sig
+            src-tauri/target/release/bundle/nsis/latest.json
+          if-no-files-found: error
+
+  release:
+    # Production: only on tag push
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    name: Build & Sign Release
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Parse tag
+        id: parse
+        shell: bash
+        run: |
+          TAG="${{ github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+          # Determine if pre-release (contains -)
+          if [[ "$VERSION" =~ - ]]; then
+            echo "prerelease=true" >> $GITHUB_OUTPUT
+          else
+            echo "prerelease=false" >> $GITHUB_OUTPUT
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Cache Rust & Bun
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            src-tauri-service
+
+      - name: Verify version matches tag
+        shell: bash
+        run: |
+          bun run tools/bump-version.ts --check ${{ steps.parse.outputs.tag }}
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run vitest
+        run: bun run test
+
+      - name: Check TypeScript
+        run: bunx tsc --noEmit
+
+      - name: Run Tauri tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Run Tracker service tests
+        run: cargo test --manifest-path src-tauri-service/Cargo.toml --locked
+
+      - name: Verify secrets
+        shell: bash
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CERT: ${{ secrets.WINDOWS_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          MISSING=""
+          [[ -z "$KEY" ]] && MISSING="$MISSING TAURI_SIGNING_PRIVATE_KEY"
+          [[ -z "$KEY_PASSWORD" ]] && MISSING="$MISSING TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+          [[ -z "$CERT" ]] && MISSING="$MISSING WINDOWS_CERTIFICATE"
+          [[ -z "$CERT_PASSWORD" ]] && MISSING="$MISSING WINDOWS_CERTIFICATE_PASSWORD"
+
+          if [[ -n "$MISSING" ]]; then
+            echo "❌ Missing secrets:$MISSING"
+            exit 1
+          fi
+
+      - name: Import signing certificate
+        shell: powershell
+        env:
+          CERT_B64: ${{ secrets.WINDOWS_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $pfxPath = "$env:TEMP\sthevan-dev.pfx"
+          try {
+            $pfxBytes = [System.Convert]::FromBase64String($env:CERT_B64)
+            [System.IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+
+            $password = ConvertTo-SecureString -String $env:CERT_PASSWORD -AsPlainText -Force
+            Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation "Cert:\CurrentUser\My" -Password $password
+
+            $expectedThumbprint = "85E5421C4B9092020766ADCC4C6C4D64E40BF9E9"
+            $certs = Get-ChildItem -Path "Cert:\CurrentUser\My" -CodeSigningCert
+            $found = $false
+
+            foreach ($cert in $certs) {
+              if ($cert.Thumbprint -eq $expectedThumbprint) {
+                Write-Output "✓ Certificate imported: $($cert.Subject)"
+                Write-Output "✓ Thumbprint verified: $($cert.Thumbprint)"
+                $found = $true
+                break
+              }
+            }
+
+            if (-not $found) {
+              Write-Output "❌ Expected thumbprint not found after import"
+              Write-Output "Expected: $expectedThumbprint"
+              Write-Output "Found thumbprints:"
+              $certs | ForEach-Object { Write-Output "  $($_.Thumbprint) - $($_.Subject)" }
+              exit 1
+            }
+          } finally {
+            if (Test-Path $pfxPath) {
+              Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Build signed release
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          bun run dist:signed
+
+      - name: Generate latest.json
+        shell: bash
+        run: |
+          TAG_MESSAGE=$(git tag -l --format='%(contents)' ${{ steps.parse.outputs.tag }} || echo "")
+          bun run tools/make-latest-json.ts "${{ steps.parse.outputs.version }}" "$TAG_MESSAGE"
+
+      - name: Create release draft
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Release ${{ steps.parse.outputs.version }}
+          tag_name: ${{ steps.parse.outputs.tag }}
+          draft: true
+          prerelease: ${{ steps.parse.outputs.prerelease }}
+          files: |
+            src-tauri/target/release/bundle/nsis/focusbrew_*_x64-setup.exe
+            src-tauri/target/release/bundle/nsis/focusbrew_*_x64-setup.exe.sig
+            src-tauri/target/release/bundle/nsis/latest.json
+          body: |
+            ## Release ${{ steps.parse.outputs.version }}
+
+            [Review the release draft](https://github.com/sthevan027/focusbrew/releases/tag/${{ steps.parse.outputs.tag }})
+
+            **Important:** This is a draft. Review all three files before publishing:
+            - Installer: `focusbrew_${{ steps.parse.outputs.version }}_x64-setup.exe`
+            - Signature: `focusbrew_${{ steps.parse.outputs.version }}_x64-setup.exe.sig`
+            - Update manifest: `latest.json`
+
+            Publish only after verification.
