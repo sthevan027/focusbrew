@@ -20,15 +20,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version-file: package.json
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo
+      - name: Cache Rust & Bun
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -45,10 +48,10 @@ jobs:
         run: bunx tsc --noEmit
 
       - name: Run Rust tests (src-tauri)
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
       - name: Run Rust tests (src-tauri-service)
-        run: cargo test --manifest-path src-tauri-service/Cargo.toml
+        run: cargo test --manifest-path src-tauri-service/Cargo.toml --locked
 
       - name: Install site dependencies
         run: bun install --frozen-lockfile
