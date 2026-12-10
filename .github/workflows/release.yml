@@ -182,12 +182,14 @@ jobs:
           KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           CERT: ${{ secrets.WINDOWS_CERTIFICATE }}
           CERT_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          GOOGLE_SECRET: ${{ secrets.FOCUSBREW_GOOGLE_CLIENT_SECRET }}
         run: |
           MISSING=""
           [[ -z "$KEY" ]] && MISSING="$MISSING TAURI_SIGNING_PRIVATE_KEY"
           [[ -z "$KEY_PASSWORD" ]] && MISSING="$MISSING TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
           [[ -z "$CERT" ]] && MISSING="$MISSING WINDOWS_CERTIFICATE"
           [[ -z "$CERT_PASSWORD" ]] && MISSING="$MISSING WINDOWS_CERTIFICATE_PASSWORD"
+          [[ -z "$GOOGLE_SECRET" ]] && MISSING="$MISSING FOCUSBREW_GOOGLE_CLIENT_SECRET"
 
           if [[ -n "$MISSING" ]]; then
             echo "❌ Missing secrets:$MISSING"
@@ -239,6 +241,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          FOCUSBREW_GOOGLE_CLIENT_SECRET: ${{ secrets.FOCUSBREW_GOOGLE_CLIENT_SECRET }}
         run: |
           bun run dist:signed
 

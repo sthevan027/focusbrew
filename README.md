@@ -367,7 +367,8 @@ bun run dist:signed     # o mesmo, assinado (certificado em src-tauri/tauri.sign
 
 Pra conectar a Google Agenda num build local, defina `FOCUSBREW_GOOGLE_CLIENT_SECRET`
 antes de compilar. Sem ela o app compila, mas a conexão falha. O valor não vai
-pro repositório.
+pro repositório. A release automática já inclui essa chave na compilação, então
+o instalador públicado conecta direto na Agenda.
 
 ### Publicar uma versão (com atualização automática)
 
@@ -395,11 +396,12 @@ mais aceitam uma atualização, só reinstalando na mão.
 
 Requisitos únicos para você (uma única vez):
 - Ambiente `release` no repositório (protegido por aprovação).
-- 4 secrets no ambiente `release`:
+- 5 secrets no ambiente `release`:
   - `TAURI_SIGNING_PRIVATE_KEY`: conteúdo de `~/.tauri/focusbrew-updater.key`
   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: a senha da chave privada
   - `WINDOWS_CERTIFICATE`: o certificado Sthevan.Dev exportado como `.pfx` em base64
   - `WINDOWS_CERTIFICATE_PASSWORD`: a senha do `.pfx`
+  - `FOCUSBREW_GOOGLE_CLIENT_SECRET`: chave de API da Google Agenda para conectar direto no instalador
 
 Veja o workflow em `.github/workflows/release.yml`. Ele roda também em PR (sem
 segredos, com chave descartável) para validar antes de producção.
