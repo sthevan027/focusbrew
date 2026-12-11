@@ -1,6 +1,6 @@
 [package]
 name = "focusbrew"
-version = "0.8.0"
+version = "0.8.1-beta.1"
 description = "Daily task tracker: top-of-screen widget with focus timer, quick notes, GitHub and Google Calendar. Windows (Tauri + React)"
 authors = ["Sthevan Santos"]
 edition = "2021"
