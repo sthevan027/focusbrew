@@ -41,6 +41,18 @@ export const pt = {
         img: "media/nota-painel.png",
         alt: "Nota rápida do FocusBrew com texto e desenhos à mão livre",
       },
+      {
+        title: "Player de música",
+        text: "Veja capa, progresso e controles do que toca no Windows. Ctrl+Scroll alterna entre tarefa e música.",
+        img: "media/media-so-musica.png",
+        alt: "Player de música no painel do FocusBrew com capa, progresso e controles",
+      },
+      {
+        title: "Sistema de temas",
+        text: "Personalize o FocusBrew com temas diferentes. Comece com o tema Halloween abóbora.",
+        img: "media/tema-abobora.png",
+        alt: "Widget do FocusBrew no tema Halloween abóbora rodando uma tarefa",
+      },
     ],
   },
   panel: {
@@ -75,7 +87,7 @@ export const pt = {
     ],
     warnTitle: "Sobre o aviso do Windows",
     warnText:
-      "O instalador é assinado com um certificado próprio (CN=Sthevan.Dev), não de uma autoridade comercial. Por isso o Windows pode mostrar “O Windows protegeu o computador”. O app não foi bloqueado: o Windows só não reconhece o autor do certificado.",
+      "A partir da versão 0.8.0, o instalador é assinado com um certificado novo e autoassinado (CN=Sthevan.Dev), não de uma autoridade comercial. Por isso o Windows pode mostrar \"O Windows protegeu o computador\". O app não foi bloqueado: o Windows só não reconhece o autor do certificado. Para que a assinatura apareça como válida no seu PC, você pode instalar o certificado raiz opcional (Sthevan.Dev-Root-CA.cer) em \"Autoridades de Certificação Raiz Confiáveis\" — isso faz o seu usuário confiar em tudo o que essa raiz assinar.",
     smartTitle: "O Windows protegeu o computador",
     smartText: "O Windows SmartScreen impediu a inicialização de um aplicativo não reconhecido.",
     smartMore: "Mais informações",
@@ -93,6 +105,16 @@ export const pt = {
     empty: "Sem resumo para esta versão.",
     // usado só se a API do GitHub falhar
     fallback: [
+      {
+        version: "v0.8.0",
+        title: "FocusBrew 0.8.0: captura por voz e temas",
+        date: "2026-11-28T03:25:00Z",
+        highlights: [
+          "**Caixa de captura por voz (Wispr)** — nova caixa para capturar itens ditando",
+          "**Sistema de temas** — com o primeiro tema, **Halloween abóbora**",
+          "**Certificado novo e autoassinado** — a chave de assinatura mudou; quem está na 0.7.1 ou anterior precisa baixar a 0.8.0 manualmente uma vez",
+        ],
+      },
       {
         version: "v0.7.1",
         title: "FocusBrew 0.7.1: segurança, acessibilidade e Activity Tracking desligado por padrão",

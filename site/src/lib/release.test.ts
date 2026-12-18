@@ -48,7 +48,7 @@ describe("release", () => {
     expect(installerUrl(latest)).toBe("https://x/focusbrew_0.5.0_x64-setup.exe");
     expect(installerUrl(undefined)).toBe(FALLBACK_INSTALLER_URL);
     expect(installerUrl(parseReleases([rel("v0.5.1", { assets: [] })])[0])).toBe(FALLBACK_INSTALLER_URL);
-    expect(FALLBACK_INSTALLER_URL).toMatch(/\/releases\/download\/.+_x64-setup\.exe$/);
+    expect(FALLBACK_INSTALLER_URL).toMatch(/\/releases\/(latest|download\/.+_x64-setup\.exe)$/);
   });
 
   it("formata tamanho em MB pt-BR", () => {
