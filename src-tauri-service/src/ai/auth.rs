@@ -1,20 +1,38 @@
 use axum::http::StatusCode;
 use axum::http::HeaderMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
-use crate::storage::Storage;
+use super::keystore::KeyStore;
+
+const HOOK_KEY_NAME: &str = "ai-hook-key";
+const APP_KEY_NAME: &str = "ai-app-key";
+const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct AuthKeys {
-    pub hook_key: String,
-    pub app_key: Arc<Mutex<Option<String>>>,
+    keystore: Arc<dyn KeyStore>,
+    hook_key: Arc<Mutex<CachedKey>>,
+    app_key: Arc<Mutex<CachedKey>>,
+}
+
+struct CachedKey {
+    value: Option<String>,
+    last_refresh: Instant,
 }
 
 impl AuthKeys {
-    pub fn new(hook_key: String) -> Self {
+    pub fn new(keystore: Arc<dyn KeyStore>) -> Self {
         AuthKeys {
-            hook_key,
-            app_key: Arc::new(Mutex::new(None)),
+            keystore,
+            hook_key: Arc::new(Mutex::new(CachedKey {
+                value: None,
+                last_refresh: Instant::now(),
+            })),
+            app_key: Arc::new(Mutex::new(CachedKey {
+                value: None,
+                last_refresh: Instant::now(),
+            })),
         }
     }
 }
@@ -41,112 +59,87 @@ pub async fn validate_bearer_token(
 
     let token = &auth_header[7..];
 
-    match required_scope {
-        KeyScope::Hook => {
-            if token == keys.hook_key {
-                Ok(())
-            } else {
-                Err(StatusCode::UNAUTHORIZED)
-            }
-        }
-        KeyScope::App => {
-            let app_key = keys.app_key.lock().await;
-            if let Some(key) = app_key.as_ref() {
-                if token == key {
-                    Ok(())
-                } else {
-                    Err(StatusCode::UNAUTHORIZED)
-                }
-            } else {
-                Err(StatusCode::INTERNAL_SERVER_ERROR)
-            }
-        }
+    // Get the key (either hook or app)
+    let stored_key = match required_scope {
+        KeyScope::Hook => get_or_refresh_key(keys, HOOK_KEY_NAME, &keys.hook_key).await?,
+        KeyScope::App => get_or_refresh_key(keys, APP_KEY_NAME, &keys.app_key).await?,
+    };
+
+    // Compare tokens in constant time
+    if constant_time_compare(token.as_bytes(), stored_key.as_bytes()) {
+        Ok(())
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
     }
 }
 
-pub async fn ensure_app_key_exists(keys: &AuthKeys) -> Result<String, StatusCode> {
-    let mut app_key = keys.app_key.lock().await;
+async fn get_or_refresh_key(
+    keys: &AuthKeys,
+    key_name: &str,
+    cached: &Arc<Mutex<CachedKey>>,
+) -> Result<String, StatusCode> {
+    let mut cache = cached.lock().await;
 
-    if let Some(key) = app_key.as_ref() {
-        return Ok(key.clone());
-    }
-
-    // Try to read from Windows Credential Manager
-    match read_app_key_from_credential_manager() {
-        Ok(key) => {
-            *app_key = Some(key.clone());
-            Ok(key)
-        }
-        Err(_) => {
-            // Generate new key
-            let new_key = generate_random_key();
-            *app_key = Some(new_key.clone());
-
-            // Try to store in Windows Credential Manager
-            let _ = store_app_key_in_credential_manager(&new_key);
-
-            Ok(new_key)
+    // Check if cache is still valid
+    if let Some(ref value) = cache.value {
+        if cache.last_refresh.elapsed() < KEY_REFRESH_INTERVAL {
+            return Ok(value.clone());
         }
     }
-}
 
-fn generate_random_key() -> String {
-    use std::fmt::Write;
-    let bytes = random_bytes(32);
-    let mut hex = String::with_capacity(64);
-    for &byte in &bytes {
-        let _ = write!(hex, "{:02x}", byte);
+    // Refresh from keystore
+    match keys.keystore.get_key(key_name) {
+        Ok(value) => {
+            cache.value = Some(value.clone());
+            cache.last_refresh = Instant::now();
+            Ok(value)
+        }
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
     }
-    hex
 }
 
-fn random_bytes(len: usize) -> Vec<u8> {
-    // Note: In production, use a proper random source
-    // For now, using a simple approach; will be replaced with proper RNG
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
-
-    let mut bytes = vec![0u8; len];
-    let mut seed = nanos as u64;
-    for i in 0..len {
-        seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
-        bytes[i] = (seed >> 8) as u8;
+fn constant_time_compare(a: &[u8], b: &[u8]) -> bool {
+    // Simple constant-time comparison (XOR all bytes and check if result is 0)
+    if a.len() != b.len() {
+        return false;
     }
-    bytes
-}
 
-fn read_app_key_from_credential_manager() -> Result<String, String> {
-    // TODO: Implement Windows Credential Manager integration
-    // For now, return error to trigger key generation
-    Err("Credential Manager not implemented yet".to_string())
-}
-
-fn store_app_key_in_credential_manager(key: &str) -> Result<(), String> {
-    // TODO: Implement Windows Credential Manager integration
-    Ok(())
+    let mut result = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        result |= x ^ y;
+    }
+    result == 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::keystore::InMemoryKeyStore;
 
     #[test]
-    fn test_generate_random_key() {
-        let key1 = generate_random_key();
-        let key2 = generate_random_key();
+    fn test_constant_time_compare_equal() {
+        let result = constant_time_compare(b"test", b"test");
+        assert!(result);
+    }
 
-        assert_eq!(key1.len(), 64);
-        assert_eq!(key2.len(), 64);
-        // Keys should be different (very unlikely to be the same)
-        assert_ne!(key1, key2);
+    #[test]
+    fn test_constant_time_compare_different() {
+        let result = constant_time_compare(b"test", b"wrong");
+        assert!(!result);
+    }
+
+    #[test]
+    fn test_constant_time_compare_different_length() {
+        let result = constant_time_compare(b"test", b"testing");
+        assert!(!result);
     }
 
     #[tokio::test]
     async fn test_validate_bearer_token_hook_key_valid() {
-        let keys = AuthKeys::new("test-hook-key".to_string());
+        let keystore = Arc::new(InMemoryKeyStore::new());
+        keystore.set_key(HOOK_KEY_NAME, "test-hook-key").unwrap();
+
+        let keys = AuthKeys::new(keystore);
 
         let mut headers = HeaderMap::new();
         headers.insert("authorization", "Bearer test-hook-key".parse().unwrap());
@@ -157,7 +150,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_bearer_token_hook_key_invalid() {
-        let keys = AuthKeys::new("test-hook-key".to_string());
+        let keystore = Arc::new(InMemoryKeyStore::new());
+        keystore.set_key(HOOK_KEY_NAME, "test-hook-key").unwrap();
+
+        let keys = AuthKeys::new(keystore);
 
         let mut headers = HeaderMap::new();
         headers.insert("authorization", "Bearer wrong-key".parse().unwrap());
@@ -168,10 +164,41 @@ mod tests {
 
     #[tokio::test]
     async fn test_validate_bearer_token_missing_header() {
-        let keys = AuthKeys::new("test-hook-key".to_string());
+        let keystore = Arc::new(InMemoryKeyStore::new());
+        let keys = AuthKeys::new(keystore);
         let headers = HeaderMap::new();
 
         let result = validate_bearer_token(&headers, &keys, KeyScope::Hook).await;
         assert_eq!(result, Err(StatusCode::UNAUTHORIZED));
+    }
+
+    #[tokio::test]
+    async fn test_validate_bearer_token_app_key_missing() {
+        let keystore = Arc::new(InMemoryKeyStore::new());
+        let keys = AuthKeys::new(keystore);
+
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer any-token".parse().unwrap());
+
+        let result = validate_bearer_token(&headers, &keys, KeyScope::App).await;
+        assert_eq!(result, Err(StatusCode::INTERNAL_SERVER_ERROR));
+    }
+
+    #[tokio::test]
+    async fn test_key_caching() {
+        let keystore = Arc::new(InMemoryKeyStore::new());
+        keystore.set_key(HOOK_KEY_NAME, "test-hook-key").unwrap();
+
+        let keys = AuthKeys::new(keystore);
+
+        // First call should read from keystore
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer test-hook-key".parse().unwrap());
+        let result1 = validate_bearer_token(&headers, &keys, KeyScope::Hook).await;
+        assert!(result1.is_ok());
+
+        // Second call should use cache
+        let result2 = validate_bearer_token(&headers, &keys, KeyScope::Hook).await;
+        assert!(result2.is_ok());
     }
 }
