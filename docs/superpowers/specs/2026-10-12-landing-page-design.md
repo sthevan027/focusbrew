@@ -210,9 +210,9 @@ de tarefas e ícones pessoais, e ter margem para escalar.
 
 1. **Chave de assinatura do updater** (`TAURI_SIGNING_PRIVATE_KEY`) configurada para os builds de release.
    Sem ela, o `tauri build` termina com erro e não há `latest.json` assinado.
-2. **Google Agenda nas builds públicas:** o `FOCUSBREW_GOOGLE_CLIENT_SECRET` não pode ir no instalador
-   público. Antes de anunciar a Agenda na página, é preciso uma forma de conexão que não exponha a chave.
-   Até lá, a seção fica fora da página.
+2. **Google Agenda nas builds públicas:** o `FOCUSBREW_GOOGLE_CLIENT_SECRET` vai no instalador público
+   (decisão do Sthevan em 2026-12-10: em app de desktop, ela não é um segredo de verdade, só não pode ir para o repositório).
+   O workflow de release automática inclui a chave na compilação, então a Agenda conecta direto nas versões públicas.
 3. **Preencher `homepageUrl`** do repositório com a URL da landing.
 4. **Manter o padrão de nome** `focusbrew_<versão>_x64-setup.exe` (a landing procura por ele).
 5. **Verificar o Authenticode** de cada release final e publicar o SHA-256 nas notas (seção 5.3).

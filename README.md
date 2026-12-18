@@ -333,6 +333,27 @@ e a grade de atividade.
 Pré-requisitos: [Rust](https://www.rust-lang.org/tools/install) + o Visual
 Studio Build Tools com o workload "Desktop development with C++" (veja os
 [pré-requisitos do Tauri](https://tauri.app/start/prerequisites/)) e o [Bun](https://bun.sh).
+As versões estão fixadas em `rust-toolchain.toml` e `package.json` para garantir
+o mesmo ambiente em qualquer máquina.
+
+### Setup automático do ambiente
+
+Numa máquina Windows nova, rode:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/setup-dev.ps1
+```
+
+O script instala Rust, Visual Studio Build Tools com o workload C++, Bun e
+verifica o WebView2 Runtime. É idempotente: se algo já está instalado, pula
+esse passo. Depois:
+
+```bash
+bun install
+bun run tauri dev      # app em desenvolvimento
+```
+
+### Comandos de desenvolvimento
 
 ```bash
 bun install
@@ -346,7 +367,8 @@ bun run dist:signed     # o mesmo, assinado (certificado em src-tauri/tauri.sign
 
 Pra conectar a Google Agenda num build local, defina `FOCUSBREW_GOOGLE_CLIENT_SECRET`
 antes de compilar. Sem ela o app compila, mas a conexão falha. O valor não vai
-pro repositório.
+pro repositório. A release automática já inclui essa chave na compilação, então
+o instalador publicado conecta direto na Agenda.
 
 ### Publicar uma versão (com atualização automática)
 
@@ -362,8 +384,34 @@ A chave privada fica **fora do repositório**, em `~/.tauri/focusbrew-updater.ke
 Guarde a senha e um backup da chave: sem elas, as versões já instaladas nunca
 mais aceitam uma atualização, só reinstalando na mão.
 
+#### Fluxo automático (recomendado)
+
+1. Rode `bun run version:bump <versão>` localmente para atualizar os 3 arquivos.
+2. Abra um PR, combine com `dev`.
+3. Faça uma tag `v<versão>` apontando para o commit mergeado em `dev` (ou
+   crie a tag diretamente na `dev` se mudar de ideia).
+4. O GitHub Actions compila, assina e cria a release como **rascunho**.
+5. Revise o rascunho e clique em "Publicar" (nunca push "Publish" programático;
+   sempre manual).
+
+Requisitos únicos para você (uma única vez):
+- Ambiente `release` no repositório (protegido por aprovação).
+- 5 secrets no ambiente `release`:
+  - `TAURI_SIGNING_PRIVATE_KEY`: conteúdo de `~/.tauri/focusbrew-updater.key`
+  - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: a senha da chave privada
+  - `WINDOWS_CERTIFICATE`: o certificado Sthevan.Dev exportado como `.pfx` em base64
+  - `WINDOWS_CERTIFICATE_PASSWORD`: a senha do `.pfx`
+  - `FOCUSBREW_GOOGLE_CLIENT_SECRET`: client secret OAuth do Google, usado na compilação para o app conectar na Google Agenda
+
+Veja o workflow em `.github/workflows/release.yml`. Ele roda também em PR (sem
+segredos, com chave descartável) para validar antes de producção.
+
+#### Fluxo manual (plano B)
+
+Se preferir fazer na mão (não recomendado):
+
 1. Suba a versão em `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`.
-2. Exporte a chave (arquivos `.env` não funcionam) e gere o instalador assinado:
+2. Exporte a chave e gere o instalador assinado:
 
    ```powershell
    $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$HOME\.tauri\focusbrew-updater.key" -Raw
@@ -371,14 +419,18 @@ mais aceitam uma atualização, só reinstalando na mão.
    bun run dist:signed
    ```
 
-3. Monte o `latest.json` a partir do `.sig` que o build deixou ao lado do instalador:
+3. Monte o `latest.json`:
 
    ```bash
    bun run tools/make-latest-json.ts <versão> "<o que mudou>"
    ```
 
-4. Publique a release **com a tag `v<versão>`** (o `latest.json` aponta o instalador pra `/releases/download/v<versão>/`; outra tag dá 404 em todas as máquinas) e com os três arquivos de `src-tauri/target/release/bundle/nsis/`:
+4. Publique a release **com a tag `v<versão>`** (o `latest.json` aponta pra
+   `/releases/download/v<versão>/`) com os três arquivos de
+   `src-tauri/target/release/bundle/nsis/`:
    `focusbrew_<versão>_x64-setup.exe`, `focusbrew_<versão>_x64-setup.exe.sig` e `latest.json`.
+
+---
 
 O instalador usa uma cópia do template NSIS do Tauri
 (`src-tauri/windows/installer.nsi`, base `tauri-cli` 2.11.4) que força o modo

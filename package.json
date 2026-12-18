@@ -1,7 +1,7 @@
 {
   "name": "focusbrew",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.8.1-beta.1",
   "description": "Daily task tracker: top-of-screen widget with focus timer, quick notes, GitHub and Google Calendar. Windows (Tauri + React)",
   "license": "MIT",
   "author": "Sthevan Santos",
@@ -9,6 +9,7 @@
     "type": "git",
     "url": "https://github.com/sthevan027/focusbrew.git"
   },
+  "packageManager": "bun@1.4.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,7 +18,9 @@
     "tauri": "tauri",
     "dist": "tauri build",
     "dist:signed": "tauri build --config src-tauri/tauri.signing.conf.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "version:bump": "bun run tools/bump-version.ts",
+    "version:check": "bun run tools/bump-version.ts --check"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.2",
