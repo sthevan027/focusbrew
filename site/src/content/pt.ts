@@ -49,7 +49,7 @@ export const pt = {
       },
       {
         title: "Sistema de temas",
-        text: "Personalize o FocusBrew com temas diferentes. Comece com o tema Halloween abóbora.",
+        text: "Troque o visual do widget com temas. O primeiro é o Halloween abóbora.",
         img: "media/tema-abobora.png",
         alt: "Widget do FocusBrew no tema Halloween abóbora rodando uma tarefa",
       },
@@ -87,7 +87,7 @@ export const pt = {
     ],
     warnTitle: "Sobre o aviso do Windows",
     warnText:
-      "A partir da versão 0.8.0, o instalador é assinado com um certificado novo e autoassinado (CN=Sthevan.Dev), não de uma autoridade comercial. Por isso o Windows pode mostrar \"O Windows protegeu o computador\". O app não foi bloqueado: o Windows só não reconhece o autor do certificado. Para que a assinatura apareça como válida no seu PC, você pode instalar o certificado raiz opcional (Sthevan.Dev-Root-CA.cer) em \"Autoridades de Certificação Raiz Confiáveis\" — isso faz o seu usuário confiar em tudo o que essa raiz assinar.",
+      "A partir da versão 0.8.0, o instalador é assinado com um certificado novo e autoassinado (CN=Sthevan.Dev), não de uma autoridade comercial. Por isso o Windows pode mostrar \"O Windows protegeu o computador\". O app não foi bloqueado: o Windows só não reconhece o autor do certificado. Para que a assinatura apareça como válida no seu PC, você pode instalar o certificado raiz opcional (Sthevan.Dev-Root-CA.cer) em \"Autoridades de Certificação Raiz Confiáveis\" — isso faz o seu usuário confiar em tudo o que essa raiz assinar. Veja detalhes e impressão digital nas notas da 0.8.0.",
     smartTitle: "O Windows protegeu o computador",
     smartText: "O Windows SmartScreen impediu a inicialização de um aplicativo não reconhecido.",
     smartMore: "Mais informações",
