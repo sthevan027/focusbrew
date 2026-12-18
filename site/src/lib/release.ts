@@ -2,11 +2,11 @@ export const REPO = "sthevan027/focusbrew";
 export const REPO_URL = `https://github.com/${REPO}`;
 export const RELEASES_URL = `${REPO_URL}/releases`;
 /**
- * Instalador usado só enquanto a API de releases não respondeu (ou falhou): o clique já baixa um
- * instalador funcional em vez de abrir a página da release. Com a API no ar, vale sempre o mais recente.
- * Atualize junto com uma release, se quiser que o fallback acompanhe.
+ * Instalador usado só enquanto a API de releases não respondeu (ou falhou): leva à página da última release.
+ * Com a API no ar, o botão baixa direto o instalador da release mais recente sem nome fixo.
+ * Sem a API, o fallback garante que o usuário chega sempre ao release mais recente.
  */
-export const FALLBACK_INSTALLER_URL = `${RELEASES_URL}/download/v0.4.1/focusbrew_0.4.1_x64-setup.exe`;
+export const FALLBACK_INSTALLER_URL = `${RELEASES_URL}/latest`;
 
 /** Link de download direto: o instalador da última release, ou o fallback. */
 export function installerUrl(release?: ReleaseInfo): string {

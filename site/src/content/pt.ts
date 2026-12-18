@@ -41,6 +41,18 @@ export const pt = {
         img: "media/nota-painel.png",
         alt: "Nota rápida do FocusBrew com texto e desenhos à mão livre",
       },
+      {
+        title: "Player de música",
+        text: "Veja capa, progresso e controles do que toca no Windows. Ctrl+Scroll alterna entre tarefa e música.",
+        img: "media/media-so-musica.png",
+        alt: "Player de música no painel do FocusBrew com capa, progresso e controles",
+      },
+      {
+        title: "Sistema de temas",
+        text: "Troque o visual do widget com temas. O primeiro é o Halloween abóbora.",
+        img: "media/tema-abobora.png",
+        alt: "Widget do FocusBrew no tema Halloween abóbora rodando uma tarefa",
+      },
     ],
   },
   panel: {
@@ -75,7 +87,7 @@ export const pt = {
     ],
     warnTitle: "Sobre o aviso do Windows",
     warnText:
-      "O instalador é assinado com um certificado próprio (CN=Sthevan.Dev), não de uma autoridade comercial. Por isso o Windows pode mostrar “O Windows protegeu o computador”. O app não foi bloqueado: o Windows só não reconhece o autor do certificado.",
+      "A partir da versão 0.8.0, o instalador é assinado com um certificado novo e autoassinado (CN=Sthevan.Dev), não de uma autoridade comercial. Por isso o Windows pode mostrar \"O Windows protegeu o computador\". O app não foi bloqueado: o Windows só não reconhece o autor do certificado. Para que a assinatura apareça como válida no seu PC, você pode instalar o certificado raiz opcional (Sthevan.Dev-Root-CA.cer) em \"Autoridades de Certificação Raiz Confiáveis\" — isso faz o seu usuário confiar em tudo o que essa raiz assinar. Veja detalhes e impressão digital nas notas da 0.8.0.",
     smartTitle: "O Windows protegeu o computador",
     smartText: "O Windows SmartScreen impediu a inicialização de um aplicativo não reconhecido.",
     smartMore: "Mais informações",
@@ -94,6 +106,16 @@ export const pt = {
     // usado só se a API do GitHub falhar
     fallback: [
       {
+        version: "v0.8.0",
+        title: "FocusBrew 0.8.0: captura por voz e temas",
+        date: "2026-11-28T03:25:00Z",
+        highlights: [
+          "**Caixa de captura por voz (Wispr)** — nova caixa para capturar itens ditando",
+          "**Sistema de temas** — com o primeiro tema, **Halloween abóbora**",
+          "**Gravação mais segura dos dados, com registro de erros em log**",
+        ],
+      },
+      {
         version: "v0.7.1",
         title: "FocusBrew 0.7.1: segurança, acessibilidade e Activity Tracking desligado por padrão",
         date: "2026-10-28T12:00:00Z",
@@ -111,62 +133,6 @@ export const pt = {
           "**Google Agenda** — se o acesso for revogado, o app para de repetir o erro e pede nova conexão em Configurações, mantendo os vínculos das tarefas",
           "**Activity Tracking (em teste)** — primeira versão do rastreamento de atividade",
           "**Atualização** — a chave do atualizador mudou de novo: quem está na 0.6.1 baixa esta versão manualmente uma vez",
-        ],
-      },
-      {
-        version: "v0.6.1",
-        title: "FocusBrew 0.6.1: lembra a última aba do painel",
-        date: "2026-10-17T12:00:00Z",
-        highlights: [
-          "**Painel lembra a última aba** aberta (Tarefas, Resumo, GitHub, Agenda ou Música) entre sessões",
-          "**Atualização** — quem está na 0.6.0 baixa esta versão manualmente uma vez, porque a chave do atualizador mudou",
-        ],
-      },
-      {
-        version: "v0.6.0",
-        title: "FocusBrew 0.6.0: Player de música",
-        date: "2026-10-15T12:00:00Z",
-        highlights: [
-          "**Player de música no widget** — capa, progresso e controles (anterior, play/pause e próxima) do que estiver tocando no Windows",
-          "**Ctrl+Scroll** alterna entre tarefa e música, e a **aba Música** no painel mostra o player",
-          "**Google Agenda** continua funcionando como na 0.5",
-        ],
-      },
-      {
-        version: "v0.5.0",
-        title: "FocusBrew 0.5.0: Google Agenda",
-        date: "2026-10-14T12:00:00Z",
-        highlights: [
-          "**Google Agenda** com sincronização nos dois sentidos: conecta pelo Google e importa os eventos do dia como tarefa",
-          "**Concluir tarefa** marca o evento na Agenda na hora",
-          "**Atualização** — quem está na 0.4.1 baixa esta versão manualmente uma vez; as próximas atualizações saem sozinhas",
-        ],
-      },
-      {
-        version: "v0.4.1",
-        title: "FocusBrew 0.4.1: atualização automática",
-        date: "2026-10-09T12:00:00Z",
-        highlights: [
-          "**Updater do Tauri** — o app checa por atualizações ao abrir, com botão em Geral → Atualizações",
-        ],
-      },
-      {
-        version: "v0.4.0",
-        title: "FocusBrew 0.4.0: notas rápidas",
-        date: "2026-10-08T12:00:00Z",
-        highlights: [
-          "**Notas rápidas** — Ctrl+Alt+N, com texto, caneta, formas e imagens, histórico e aba própria",
-          "**Aba Projetos** saiu, substituída pelas notas",
-        ],
-      },
-      {
-        version: "v0.3.0",
-        title: "FocusBrew 0.3.0: tracker do dia no notch",
-        date: "2026-10-05T23:30:00Z",
-        highlights: [
-          "**Tarefas por dia**, cada uma com o seu timer, mais **resumo do dia** e **Activity** útil",
-          "**Aba GitHub** — PRs e issues viram tarefa do dia direto do painel",
-          "**#projeto, meta do dia, alertas e atalhos configuráveis**",
         ],
       },
     ],
