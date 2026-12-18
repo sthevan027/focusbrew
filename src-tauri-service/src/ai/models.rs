@@ -1,0 +1,216 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum AiState {
+    Working,
+    WaitingYou,
+    Done,
+    Error,
+    Stopped,
+    NoSignal,
+}
+
+impl AiState {
+    pub fn as_str(&self) -> &str {
+        match self {
+            AiState::Working => "working",
+            AiState::WaitingYou => "waiting_you",
+            AiState::Done => "done",
+            AiState::Error => "error",
+            AiState::Stopped => "stopped",
+            AiState::NoSignal => "no_signal",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "working" => Some(AiState::Working),
+            "waiting_you" => Some(AiState::WaitingYou),
+            "done" => Some(AiState::Done),
+            "error" => Some(AiState::Error),
+            "stopped" => Some(AiState::Stopped),
+            "no_signal" => Some(AiState::NoSignal),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HookEventName {
+    UserPromptSubmit,
+    PostToolUse,
+    PostToolUseFailure,
+    PermissionRequest,
+    Stop,
+    StopFailure,
+    SessionEnd,
+    Notification,
+}
+
+impl HookEventName {
+    pub fn as_str(&self) -> &str {
+        match self {
+            HookEventName::UserPromptSubmit => "UserPromptSubmit",
+            HookEventName::PostToolUse => "PostToolUse",
+            HookEventName::PostToolUseFailure => "PostToolUseFailure",
+            HookEventName::PermissionRequest => "PermissionRequest",
+            HookEventName::Stop => "Stop",
+            HookEventName::StopFailure => "StopFailure",
+            HookEventName::SessionEnd => "SessionEnd",
+            HookEventName::Notification => "Notification",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "UserPromptSubmit" => Some(HookEventName::UserPromptSubmit),
+            "PostToolUse" => Some(HookEventName::PostToolUse),
+            "PostToolUseFailure" => Some(HookEventName::PostToolUseFailure),
+            "PermissionRequest" => Some(HookEventName::PermissionRequest),
+            "Stop" => Some(HookEventName::Stop),
+            "StopFailure" => Some(HookEventName::StopFailure),
+            "SessionEnd" => Some(HookEventName::SessionEnd),
+            "Notification" => Some(HookEventName::Notification),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiSession {
+    pub session_id: String,
+    pub cwd: String,
+    pub state: String,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub last_event_at: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiWorkSpan {
+    pub span_id: String,
+    pub session_id: String,
+    pub start_at: String,
+    pub end_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiRequest {
+    pub request_id: String,
+    pub session_id: String,
+    pub tool_name: String,
+    pub created_at: String,
+    pub cleaned_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiEvent {
+    pub event_id: String,
+    pub session_id: String,
+    pub hook_event_name: String,
+    pub tool_name: Option<String>,
+    pub error_type: Option<String>,
+    pub created_at: String,
+}
+
+// Entrada do hook
+#[derive(Debug, Deserialize)]
+pub struct HookPayload {
+    pub hook_event_name: String,
+    pub session_id: Option<String>,
+    pub cwd: Option<String>,
+    pub transcript_path: Option<String>,
+    pub prompt_id: Option<String>,
+    pub permission_mode: Option<String>,
+    pub effort: Option<String>,
+    pub model: Option<String>,
+    pub context_window: Option<u32>,
+    pub tool_name: Option<String>,
+    pub tool_input: Option<serde_json::Value>,
+    pub permission_suggestions: Option<serde_json::Value>,
+    pub stop_hook_active: Option<bool>,
+    pub background_tasks: Option<serde_json::Value>,
+    pub session_crons: Option<serde_json::Value>,
+    pub reason: Option<String>,
+}
+
+// Saída de /api/ai/state
+#[derive(Debug, Serialize)]
+pub struct AiStateResponse {
+    pub sessions: Vec<SessionSnapshot>,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionSnapshot {
+    pub session_id: String,
+    pub cwd: String,
+    pub state: String,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub ai_elapsed_ms: u64,
+    pub pending_requests: Vec<RequestSnapshot>,
+    pub last_tool: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RequestSnapshot {
+    pub request_id: String,
+    pub tool_name: String,
+    pub created_at: String,
+    pub pending_ms: u64,
+}
+
+// Saída de /api/ai/report
+#[derive(Debug, Serialize)]
+pub struct AiReportResponse {
+    pub period: PeriodInfo,
+    pub summary: SummaryInfo,
+    pub by_project: Vec<ProjectReport>,
+    pub by_tool: Vec<ToolReport>,
+    pub sessions: Vec<SessionReport>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PeriodInfo {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SummaryInfo {
+    pub ai_time_ms: u64,
+    pub sessions_count: u32,
+    pub errors_count: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectReport {
+    pub cwd: String,
+    pub ai_time_ms: u64,
+    pub sessions: u32,
+    pub errors: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ToolReport {
+    pub tool_name: String,
+    pub calls: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionReport {
+    pub session_id: String,
+    pub cwd: String,
+    pub started_at: String,
+    pub ended_at: String,
+    pub ai_elapsed_ms: u64,
+    pub ai_waiting_ms: u64,
+    pub state: String,
+}
