@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::api::AppState;
+use crate::log;
 use super::models::*;
 use super::auth::{validate_bearer_token, KeyScope};
 use super::service::AiService;
@@ -55,10 +56,11 @@ pub async fn post_ai_hook(
     // 6. Process event (non-blocking, handle errors gracefully)
     let service = AiService::new(state.storage.clone());
 
-    if let Err(e) = service.process_hook_event(&payload).await {
+    if service.process_hook_event(&payload).await.is_err() {
         // Log error but don't fail the request (don't block Claude)
-        // In production, log error type only
-        eprintln!("Hook processing error: {}", e);
+        // Log only event type, not sensitive payload data
+        log::write(&format!("AI hook processing error: {}",
+            payload.hook_event_name));
     }
 
     // 7. Always respond with 200 OK and EMPTY body
@@ -128,6 +130,10 @@ pub async fn get_ai_state(
                     .and_then(|e| e.tool_name.clone())
             });
 
+        // Calculate elapsed time from work spans
+        let ai_elapsed_ms = storage_guard.calculate_ai_elapsed_ms_from_spans(&session.session_id)
+            .unwrap_or(session.ai_elapsed_ms);
+
         drop(storage_guard);
 
         session_snapshots.push(SessionSnapshot {
@@ -136,7 +142,7 @@ pub async fn get_ai_state(
             state: calculated_state,
             started_at: session.started_at,
             ended_at: session.ended_at,
-            ai_elapsed_ms: session.ai_elapsed_ms,
+            ai_elapsed_ms,
             pending_requests,
             last_tool,
         });
@@ -235,11 +241,37 @@ pub async fn get_ai_report(
     let mut total_ai_time_ms: u64 = 0;
     let mut error_count = 0;
     let mut project_map: HashMap<String, (u64, u32, u32)> = HashMap::new();
-    let tool_map: HashMap<String, (u32, u64)> = HashMap::new();
+    let mut tool_map: HashMap<String, (u32, u64)> = HashMap::new();
     let mut session_reports = Vec::new();
 
     for session in sessions {
-        let ai_time = session.ai_elapsed_ms;
+        // Calculate elapsed time from spans in the range [from, to]
+        let ai_time = match storage.get_ai_work_spans(&session.session_id) {
+            Ok(spans) => {
+                let mut session_time_ms: u64 = 0;
+                for span in spans {
+                    let start = chrono::DateTime::parse_from_rfc3339(&span.start_at)
+                        .ok()
+                        .map(|dt| dt.with_timezone(&Utc))
+                        .unwrap_or(from);
+
+                    let end = span.end_at.as_ref()
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&Utc)))
+                        .unwrap_or(to);
+
+                    // Only count span if it overlaps with [from, to]
+                    if start < to && end > from {
+                        let overlap_start = start.max(from);
+                        let overlap_end = end.min(to);
+                        let elapsed = overlap_end.signed_duration_since(overlap_start);
+                        session_time_ms += elapsed.num_milliseconds().max(0) as u64;
+                    }
+                }
+                session_time_ms
+            }
+            Err(_) => session.ai_elapsed_ms,
+        };
+
         let ai_waiting = session.ai_waiting_ms;
 
         // Count errors
@@ -258,6 +290,27 @@ pub async fn get_ai_report(
         *proj_sessions += 1;
         if session.state == "error" {
             *proj_errors += 1;
+        }
+
+        // Aggregate by tool (from PostToolUse events in range)
+        if let Ok(events) = storage.get_ai_events(&session.session_id) {
+            for event in &events {
+                if event.hook_event_name == "PostToolUse" {
+                    if let Some(tool) = &event.tool_name {
+                        let event_time = chrono::DateTime::parse_from_rfc3339(&event.created_at)
+                            .ok()
+                            .map(|dt| dt.with_timezone(&Utc))
+                            .unwrap_or(Utc::now());
+
+                        // Only count if in range
+                        if event_time >= from && event_time <= to {
+                            let (calls, time) = tool_map.entry(tool.clone()).or_insert((0, 0));
+                            *calls += 1;
+                            *time += ai_time / events.iter().filter(|e| e.hook_event_name == "PostToolUse").count().max(1) as u64;
+                        }
+                    }
+                }
+            }
         }
 
         // Add to session reports

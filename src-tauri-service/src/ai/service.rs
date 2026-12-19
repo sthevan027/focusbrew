@@ -29,11 +29,21 @@ impl AiService {
         let event_id = generate_uuid();
         let now = Utc::now();
 
+        // Ensure session exists for all known events (except UserPromptSubmit which creates it)
+        if event_name != "UserPromptSubmit"
+            && storage.get_ai_session(session_id).is_err() {
+            storage.upsert_ai_session(session_id, cwd, "working")?;
+        }
+
         match event_name.as_str() {
             "UserPromptSubmit" => {
                 // Create or update session with "working" state, zero out ended_at
                 storage.upsert_ai_session(session_id, cwd, "working")?;
                 storage.reset_session_ended_at(session_id)?;
+
+                // Open a new work span
+                let span_id = generate_uuid();
+                storage.create_ai_work_span(&span_id, session_id)?;
 
                 // Record event (privacy: don't record prompt)
                 storage.create_ai_event(
@@ -49,11 +59,6 @@ impl AiService {
             }
 
             "PostToolUse" => {
-                // Create session if doesn't exist
-                if storage.get_ai_session(session_id).is_err() {
-                    storage.upsert_ai_session(session_id, cwd, "working")?;
-                }
-
                 // Keep state as working, record tool name
                 let tool_name = payload.tool_name.as_deref();
 
@@ -90,11 +95,6 @@ impl AiService {
             }
 
             "PostToolUseFailure" => {
-                // Create session if doesn't exist
-                if storage.get_ai_session(session_id).is_err() {
-                    storage.upsert_ai_session(session_id, cwd, "working")?;
-                }
-
                 // Keep state as working, record error type (generic only, no tool_input text)
                 let error_type = Some("error");
 
@@ -152,6 +152,13 @@ impl AiService {
                 // End session with "done" state
                 storage.update_ai_session_state(session_id, "done", Some(now))?;
 
+                // Close any open work span
+                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
+                    if let Some(span) = spans.iter().find(|s| s.end_at.is_none()) {
+                        let _ = storage.end_ai_work_span(&span.span_id);
+                    }
+                }
+
                 storage.create_ai_event(
                     &event_id,
                     session_id,
@@ -168,6 +175,13 @@ impl AiService {
                 // End session with "error" state
                 storage.update_ai_session_state(session_id, "error", Some(now))?;
 
+                // Close any open work span
+                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
+                    if let Some(span) = spans.iter().find(|s| s.end_at.is_none()) {
+                        let _ = storage.end_ai_work_span(&span.span_id);
+                    }
+                }
+
                 storage.create_ai_event(
                     &event_id,
                     session_id,
@@ -183,6 +197,13 @@ impl AiService {
             "SessionEnd" => {
                 // Final state: stopped
                 storage.update_ai_session_state(session_id, "stopped", Some(now))?;
+
+                // Close any open work span
+                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
+                    if let Some(span) = spans.iter().find(|s| s.end_at.is_none()) {
+                        let _ = storage.end_ai_work_span(&span.span_id);
+                    }
+                }
 
                 storage.create_ai_event(
                     &event_id,
@@ -226,14 +247,33 @@ impl AiService {
             .ok()
             .map(|dt| dt.with_timezone(&Utc));
 
+        // Check for pending requests to determine waiting_you
+        let has_pending = storage.get_pending_ai_requests(session_id)
+            .ok()
+            .map(|reqs| !reqs.is_empty())
+            .unwrap_or(false);
+
         if let Some(last_event_time) = last_event {
             let elapsed = now.signed_duration_since(last_event_time);
 
+            // no_signal has highest priority (after 30 minutes)
+            if elapsed.num_minutes() >= 30
+                && (current_state == "working" || current_state == "waiting_you") {
+                return Ok("no_signal".to_string());
+            }
+
             match current_state.as_str() {
-                "working" | "waiting_you" => {
-                    // No signal after 30 minutes
-                    if elapsed.num_minutes() >= 30 {
-                        return Ok("no_signal".to_string());
+                "working" => {
+                    // Transition to waiting_you if pending request exists and >1s elapsed
+                    if has_pending && elapsed.num_seconds() > 1 {
+                        return Ok("waiting_you".to_string());
+                    }
+                }
+                "waiting_you" => {
+                    // Stay in waiting_you if still has pending requests
+                    if !has_pending {
+                        // No more pending, go back to working
+                        return Ok("working".to_string());
                     }
                 }
                 "done" | "error" => {

@@ -1,5 +1,5 @@
 use crate::models::ActivityRecord;
-use crate::ai::models::{AiSession, AiRequest, AiEvent};
+use crate::ai::models::{AiSession, AiRequest, AiEvent, AiWorkSpan};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection};
 
@@ -340,6 +340,7 @@ impl Storage {
                         updated_at: row.get(7)?,
                         ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
                         ai_waiting_ms: row.get::<_, i64>(9)? as u64,
+                        open_span_id: None,
                     })
                 },
             )
@@ -370,6 +371,7 @@ impl Storage {
                     updated_at: row.get(7)?,
                     ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
                     ai_waiting_ms: row.get::<_, i64>(9)? as u64,
+                    open_span_id: None,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
@@ -432,6 +434,85 @@ impl Storage {
             )
             .map_err(|e| format!("Failed to update session times: {e}"))?;
         Ok(())
+    }
+
+    /// Create a new work span (open it)
+    pub fn create_ai_work_span(&self, span_id: &str, session_id: &str) -> Result<(), String> {
+        let now = fmt_ts(Utc::now());
+
+        self.db
+            .execute(
+                "INSERT INTO ai_work_spans (span_id, session_id, start_at, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![span_id, session_id, now, now],
+            )
+            .map_err(|e| format!("Failed to create work span: {e}"))?;
+        Ok(())
+    }
+
+    /// End a work span (close it)
+    pub fn end_ai_work_span(&self, span_id: &str) -> Result<(), String> {
+        let now = fmt_ts(Utc::now());
+
+        self.db
+            .execute(
+                "UPDATE ai_work_spans SET end_at = ?1 WHERE span_id = ?2",
+                params![now, span_id],
+            )
+            .map_err(|e| format!("Failed to end work span: {e}"))?;
+        Ok(())
+    }
+
+    /// Get all work spans for a session
+    pub fn get_ai_work_spans(&self, session_id: &str) -> Result<Vec<AiWorkSpan>, String> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT span_id, session_id, start_at, end_at, created_at FROM ai_work_spans
+                 WHERE session_id = ?1 ORDER BY start_at DESC",
+            )
+            .map_err(|e| format!("Failed to prepare query: {e}"))?;
+
+        let spans = stmt
+            .query_map(params![session_id], |row| {
+                Ok(AiWorkSpan {
+                    span_id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    start_at: row.get(2)?,
+                    end_at: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(|e| format!("Query failed: {e}"))?;
+
+        let mut results = Vec::new();
+        for row in spans {
+            results.push(row.map_err(|e| format!("Row mapping failed: {e}"))?);
+        }
+        Ok(results)
+    }
+
+    /// Calculate elapsed working time from spans (excluding waiting_you and no_signal)
+    pub fn calculate_ai_elapsed_ms_from_spans(&self, session_id: &str) -> Result<u64, String> {
+        let spans = self.get_ai_work_spans(session_id)?;
+        let mut total_ms: u64 = 0;
+
+        for span in spans {
+            let start = chrono::DateTime::parse_from_rfc3339(&span.start_at)
+                .ok()
+                .map(|dt| dt.with_timezone(&chrono::Utc));
+
+            let end = span.end_at.as_ref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&chrono::Utc)));
+
+            if let Some(start_time) = start {
+                let end_time = end.unwrap_or_else(chrono::Utc::now);
+                let elapsed = end_time.signed_duration_since(start_time);
+                total_ms += elapsed.num_milliseconds().max(0) as u64;
+            }
+        }
+
+        Ok(total_ms)
     }
 
     /// Create pending request with optional input hash
@@ -612,6 +693,7 @@ impl Storage {
                     updated_at: row.get(7)?,
                     ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
                     ai_waiting_ms: row.get::<_, i64>(9)? as u64,
+                    open_span_id: None,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
@@ -628,10 +710,12 @@ impl Storage {
         let cutoff = Utc::now() - Duration::days(retention_days as i64);
         let cutoff_str = fmt_ts(cutoff);
 
-        // Delete only completed/inactive sessions, not active ones (working, waiting_you)
+        // Delete sessions that haven't had an event in retention_days (by last_event_at age)
+        // Keep active sessions (working, waiting_you) regardless of age
         self.db
             .execute(
-                "DELETE FROM ai_sessions WHERE updated_at < ?1 AND state IN ('stopped', 'no_signal', 'done', 'error')",
+                "DELETE FROM ai_sessions
+                 WHERE last_event_at < ?1 AND state NOT IN ('working', 'waiting_you')",
                 params![cutoff_str]
             )
             .map_err(|e| format!("Failed to cleanup ai_sessions: {e}"))?;

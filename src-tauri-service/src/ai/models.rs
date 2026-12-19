@@ -109,6 +109,8 @@ pub struct AiSession {
     pub ai_elapsed_ms: u64,
     #[serde(default)]
     pub ai_waiting_ms: u64,
+    #[serde(default)]
+    pub open_span_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

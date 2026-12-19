@@ -61,10 +61,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/activities", get(get_activities))
         .route("/api/config", get(get_config).post(post_config))
         .route("/api/health", get(get_health))
-        .route("/api/ai/hook", post(post_ai_hook))
         .route("/api/ai/state", get(get_ai_state))
         .route("/api/ai/report", get(get_ai_report))
-        .layer(RequestBodyLimitLayer::new(1_048_576)) // 1 MB limit
+        // AI hook with size limit (1 MB)
+        .route(
+            "/api/ai/hook",
+            post(post_ai_hook)
+                .layer(RequestBodyLimitLayer::new(1_048_576))
+        )
         .layer(middleware::from_fn(validate_host_header))
         .with_state(state)
 }

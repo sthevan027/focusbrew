@@ -94,7 +94,7 @@ async fn get_or_refresh_key(
             cache.last_refresh = Instant::now();
             Ok(value)
         }
-        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(_) => Err(StatusCode::UNAUTHORIZED),  // Key not found or not created
     }
 }
 
@@ -181,7 +181,7 @@ mod tests {
         headers.insert("authorization", "Bearer any-token".parse().unwrap());
 
         let result = validate_bearer_token(&headers, &keys, KeyScope::App).await;
-        assert_eq!(result, Err(StatusCode::INTERNAL_SERVER_ERROR));
+        assert_eq!(result, Err(StatusCode::UNAUTHORIZED));
     }
 
     #[tokio::test]
