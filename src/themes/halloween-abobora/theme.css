@@ -167,3 +167,13 @@ html[data-theme="halloween-abobora"] .note-tools,
   /* Borda lateral: ainda sem arte própria (ver DIVERGENCIAS.md); some para não cortar a forma. */
   display: none;
 }
+
+/* ---- IA: aba do indicador no tom do tema; na barra de cima ela vai pro lado, sem cobrir a abóbora ---- */
+[data-theme="halloween-abobora"] .ai-indicator {
+  box-shadow: 0 4px 10px rgba(255, 122, 26, 0.28);
+}
+.widget-root[data-theme="halloween-abobora"][data-edge="top"] .shell-frame[data-kind="bar"] .ai-indicator {
+  left: auto;
+  right: 4px;
+  transform: none;
+}

@@ -3,6 +3,11 @@ import { afterNoteClose, hoverStep, shouldHold } from "./holding";
 
 // Review fix C2: the task list unmounting under a note released the hold that keeps the widget open.
 describe("shouldHold", () => {
+  it("holds while an AI request is on screen", () => {
+    expect(shouldHold({ pinned: false, childHold: false, noteOpen: false, alert: true })).toBe(true);
+    expect(shouldHold({ pinned: false, childHold: false, noteOpen: false, alert: false })).toBe(false);
+  });
+
   it("holds for a pin, for typing/dragging, or for an open note", () => {
     expect(shouldHold({ pinned: true, childHold: false, noteOpen: false })).toBe(true);
     expect(shouldHold({ pinned: false, childHold: true, noteOpen: false })).toBe(true);

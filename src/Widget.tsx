@@ -19,6 +19,11 @@ import { defaultTab, nextTab } from "./widget/mediaTabs";
 import { touchesEdge } from "./widget/edgeTouch";
 import type { BoxTab } from "./widget/mediaTabs";
 import ProgressLine from "./widget/ProgressLine";
+import AiIndicator from "./widget/AiIndicator";
+import { useAiAlerts } from "./widget/useAiAlerts";
+import { useAiOverview } from "./lib/useAiOverview";
+import { indicatorOf } from "./lib/ai";
+import type { PanelTab } from "./lib/day";
 import { afterNoteClose, shouldHold } from "./widget/holding";
 import { useHoverOpen, useIdleClose, useMotion, useNow } from "./widget/hooks";
 import "./Widget.css";
@@ -57,6 +62,11 @@ export default function Widget() {
   pinnedRef.current = pinned;
   const childHold = useRef(false);
   const seq = useRef(0);
+  const ai = useAiOverview();
+  // Set when the panel opens by itself for a request, so it lands on the AI list.
+  const [autoTab, setAutoTab] = useState<PanelTab>();
+  // Filled by useAiAlerts below; the hover callbacks above it only need the refs.
+  const alertHeld = useRef(false);
 
   // The window is always panel-sized and never resizes; every change is the
   // shape animating inside it. `setWidgetExpanded` only tells the backend
@@ -70,6 +80,8 @@ export default function Widget() {
       } else {
         setPinned(false);
         setPhase("closing");
+        alertHeld.current = false;
+        setAutoTab(undefined);
         window.setTimeout(() => {
           if (seq.current !== id) return;
           setPhase("closed");
@@ -130,14 +142,21 @@ export default function Widget() {
     return () => hit.removeEventListener("wheel", onWheel);
   }, [hasTask, hasMedia, ready]);
 
-  // Typing, dragging (from the list) or a pin keep the panel open.
+  // Typing, dragging (from the list), a pin or an AI request keep the panel open.
+  const holds = (over: { pinned?: boolean; noteOpen?: boolean } = {}) =>
+    shouldHold({
+      pinned: over.pinned ?? pinnedRef.current,
+      childHold: childHold.current,
+      noteOpen: over.noteOpen ?? noteOpen.current,
+      alert: alertHeld.current,
+    });
   const holdFromList = (hold: boolean) => {
     childHold.current = hold;
-    hover.setHolding(shouldHold({ pinned, childHold: hold, noteOpen: noteOpen.current }));
+    hover.setHolding(holds());
   };
   const pin = (value: boolean) => {
     setPinned(value);
-    hover.setHolding(shouldHold({ pinned: value, childHold: childHold.current, noteOpen: noteOpen.current }));
+    hover.setHolding(holds({ pinned: value }));
     if (value) hover.openNow();
   };
 
@@ -181,7 +200,7 @@ export default function Widget() {
     const unlisten = onCursorOutside(() => {
       // Forget the stale "inside" first, or the next hold change (the list mounting) reopens it.
       cursorLeft.current();
-      if (pinnedRef.current || childHold.current || noteOpen.current || phaseRef.current !== "open") return;
+      if (pinnedRef.current || childHold.current || noteOpen.current || alertHeld.current || phaseRef.current !== "open") return;
       closeNow.current();
     });
     return () => {
@@ -196,7 +215,7 @@ export default function Widget() {
     setNote((n) => ({ ...n, open: false }));
     fire(setNoteOverlayOpen(false));
     if (afterNoteClose({ panelWasOpen: panelBeforeNote.current, pinned }) === "panel") {
-      hover.setHolding(shouldHold({ pinned, childHold: childHold.current, noteOpen: false }));
+      hover.setHolding(holds({ noteOpen: false }));
     } else {
       // The note came from the bar or box: go back there, even if the mouse opened the panel meanwhile.
       hover.closeNow();
@@ -208,7 +227,8 @@ export default function Widget() {
   const togglePanel = useRef(() => {});
   togglePanel.current = () => {
     if (noteOpen.current) return;
-    if (phase === "closed") pin(true);
+    // A panel that opened for a request gets pinned instead, so it can be used with the keyboard.
+    if (phase === "closed" || (alertHeld.current && !pinned)) pin(true);
     else hover.closeNow();
   };
   useEffect(() => {
@@ -249,9 +269,47 @@ export default function Widget() {
     () => closeNow.current(),
   );
 
+  const { alerts, dismiss } = useAiAlerts({
+    overview: ai,
+    held: alertHeld,
+    autoOpen: state?.config.ai_auto_open ?? true,
+    visible: state?.config.widget_visible ?? false,
+    noteOpen: note.open,
+    panelOpen: phase === "open",
+    onOpen: () => {
+      setDay(null);
+      setAutoTab("ai");
+      hover.setHolding(true);
+      hover.openNow();
+    },
+    onHold: () => hover.setHolding(true),
+    onRelease: (close) => {
+      if (close && !holds()) {
+        cursorLeft.current();
+        closeNow.current();
+      } else {
+        hover.setHolding(holds());
+      }
+    },
+  });
+  // Esc dismisses the request on screen (a pinned panel closes instead, above).
+  const dismissShown = useRef(() => {});
+  dismissShown.current = () => {
+    if (alertHeld.current && !pinned && !note.open && alerts.length > 0) dismiss(alerts[0].request_id);
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || (e.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable]")) return;
+      dismissShown.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   if (!state || !shape || shape.kind === "hidden") return null;
 
   const { timer, config } = state;
+  const indicator = phase === "closed" && !note.open ? indicatorOf(ai) : null;
   // Under a note the shape is styled like the open panel, whatever the phase.
   const shownPhase: PanelPhase = note.open ? "open" : phase;
   const style = {
@@ -304,6 +362,10 @@ export default function Widget() {
                   onTogglePin={() => pin(!pinned)}
                   onHold={holdFromList}
                   onNote={() => fire(openNote(null))}
+                  ai={ai}
+                  alerts={alerts}
+                  onDismissAlert={dismiss}
+                  initialTab={autoTab}
                 />
               )}
               <ProgressLine
@@ -314,6 +376,7 @@ export default function Widget() {
                 edge={config.widget_edge}
               />
             </div>
+            {indicator && <AiIndicator state={indicator.state} count={indicator.count} />}
           </div>
         </div>
       </div>

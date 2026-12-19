@@ -480,3 +480,24 @@
   outline: 2px solid var(--accent, #0a84ff);
   outline-offset: 2px;
 }
+
+/* ---- Settings → IA ---- */
+.settings .ai-settings > .row-hint { margin: 0 0 14px; }
+.settings .ai-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; }
+.settings .ai-actions .update-button { min-width: 0; }
+.settings .ai-status { font-size: 12px; color: #8a8a90; white-space: nowrap; }
+.settings .ai-status.connected { color: #30d158; }
+.settings .ai-status.needs_repair { color: #ffb340; }
+.settings .ai-settings .row > div:first-child { min-width: 0; }
+.settings .ai-settings .row-hint { overflow-wrap: anywhere; }
+.settings .ai-folder { display: flex; flex-direction: column; gap: 8px; align-items: stretch; flex: none; width: 240px; }
+.settings .ai-preview { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--accent); }
+.settings .ai-preview dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.settings .ai-preview dt { color: #8a8a90; }
+.settings .ai-preview dd { margin: 0; overflow-wrap: anywhere; }
+.settings .ai-preview .ai-actions { justify-content: flex-start; }
+.settings .ai-preview p { margin: 0; }
+.settings .switch:disabled { opacity: 0.45; cursor: default; }
+.settings .ai-report { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
+.settings .ai-report h2 { margin: 0; font-size: 15px; }
+.settings .ai-report p { margin: 0; }

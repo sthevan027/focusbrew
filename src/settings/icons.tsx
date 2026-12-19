@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
  * The sidebar icons of the settings window, one family: a 24 grid, 2 px
  * rounded strokes, only `currentColor` (the button sets the color). Concepts:
  * Foco = stopwatch, Notas = a sheet with lines, Notch = a screen with the widget
- * hanging from its top edge, Geral = sliders, GitHub = a branch.
+ * hanging from its top edge, Geral = sliders, GitHub = a branch,
+ * IA = a sparkle.
  */
 function Icon({ children }: { children: ReactNode }) {
   return (
@@ -25,6 +26,12 @@ function Icon({ children }: { children: ReactNode }) {
 }
 
 export const SECTION_ICONS = {
+  ai: () => (
+    <Icon>
+      <path d="M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8z" />
+      <path d="M19 16v5M16.5 18.5h5" />
+    </Icon>
+  ),
   activity: () => (
     <Icon>
       <polyline points="3 17 9 11 13 15 21 6" />

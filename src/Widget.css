@@ -1507,3 +1507,205 @@
   outline: 2px solid var(--accent, #0a84ff);
   outline-offset: 2px;
 }
+
+/* ---- AI: the glyph (one shape per state) and the colors that go with it ---- */
+.ai-glyph {
+  flex: none;
+}
+.widget-root .waiting_you > .ai-glyph,
+.widget-root .waiting_you .ai-state {
+  color: #ffb340;
+}
+.widget-root .error > .ai-glyph,
+.widget-root .error .ai-state {
+  color: #ff6961;
+}
+.widget-root .working > .ai-glyph,
+.widget-root .working .ai-state {
+  color: var(--accent);
+}
+.widget-root .done > .ai-glyph,
+.widget-root .done .ai-state {
+  color: #30d158;
+}
+.ai-glyph.working circle {
+  animation: ai-dot 1.2s ease-in-out infinite;
+}
+.ai-glyph.working circle:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.ai-glyph.working circle:nth-child(3) {
+  animation-delay: 0.4s;
+}
+@keyframes ai-dot {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* ---- AI indicator: a small tab hanging from the closed widget, on the side
+   away from the screen edge. The mouse goes through it. On the parked bar it
+   starts at the screen edge, so it stays inside the bar's mouse zone. ---- */
+.ai-indicator {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  box-sizing: border-box;
+  min-width: 30px;
+  height: 14px;
+  padding: 0 8px;
+  background: var(--shell-bg);
+  border-radius: 0 0 8px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.shell-frame[data-kind="bar"] .ai-indicator {
+  top: 0;
+}
+.widget-root[data-edge="left"] .ai-indicator,
+.widget-root[data-edge="right"] .ai-indicator {
+  top: 50%;
+  transform: translateY(-50%);
+  flex-direction: column;
+  width: 14px;
+  min-width: 0;
+  height: auto;
+  min-height: 30px;
+  padding: 8px 0;
+}
+.widget-root[data-edge="left"] .ai-indicator {
+  left: 100%;
+  border-radius: 0 8px 8px 0;
+}
+.widget-root[data-edge="right"] .ai-indicator {
+  left: auto;
+  right: 100%;
+  border-radius: 8px 0 0 8px;
+}
+.widget-root[data-edge="left"] .shell-frame[data-kind="bar"] .ai-indicator {
+  left: 0;
+}
+.widget-root[data-edge="right"] .shell-frame[data-kind="bar"] .ai-indicator {
+  right: 0;
+}
+
+/* ---- AI: the "needs you" banner under the panel header ---- */
+.ai-alert {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 10px 0;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid rgba(255, 179, 64, 0.45);
+  border-radius: 10px;
+  background: rgba(255, 179, 64, 0.12);
+  font-size: 12px;
+}
+.widget-root .ai-alert > .ai-glyph {
+  width: 16px;
+  height: 16px;
+  color: #ffb340;
+}
+.ai-alert-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ai-alert-text strong,
+.ai-alert-text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-alert-text span {
+  color: #c9c9ce;
+}
+.ai-alert-count {
+  flex: none;
+  color: #c9c9ce;
+  font-variant-numeric: tabular-nums;
+}
+.ai-alert button {
+  flex: none;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  font-weight: 600;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ai-alert button:hover {
+    background: rgba(255, 255, 255, 0.18);
+  }
+}
+.ai-alert button:focus-visible,
+.ai-list:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* ---- AI: the list ---- */
+.panel-body.ai-panel {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  padding-top: 4px;
+  padding-bottom: 6px;
+}
+.ai-list {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.ai-row {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) 108px 72px 72px;
+  gap: 10px;
+  align-items: center;
+  height: 32px;
+  padding: 0 4px;
+  border-bottom: 1px solid #1a1a1d;
+}
+.ai-name,
+.ai-tool {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-name {
+  font-weight: 600;
+}
+.ai-time {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ai-time,
+.ai-tool {
+  color: #8a8a90;
+}
+.ai-empty {
+  align-self: center;
+  margin: 0;
+  padding: 16px;
+  color: #8a8a90;
+  text-align: center;
+}
+.ai-problem {
+  color: #ffb340;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-glyph.working circle {
+    animation: none;
+  }
+}

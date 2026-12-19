@@ -82,6 +82,13 @@ describe("tasksForDay", () => {
 });
 
 describe("tabsFor", () => {
+  it("adds the AI tab only today and only with the integration on", () => {
+    const today = "2026-10-05";
+    expect(tabsFor(today, today, false, false, false, true)).toEqual(["tasks", "summary", "ai"]);
+    expect(tabsFor("2026-10-06", today, false, false, false, true)).toEqual(["tasks"]);
+    expect(tabsFor(today, today, false)).not.toContain("ai");
+  });
+
   const today = "2026-10-05";
   it("past days only have the summary", () => {
     expect(tabsFor("2026-10-04", today, true)).toEqual(["summary"]);
