@@ -125,6 +125,7 @@ pub struct AiRequest {
     pub request_id: String,
     pub session_id: String,
     pub tool_name: String,
+    pub input_hash: Option<String>,
     pub created_at: String,
     pub cleaned_at: Option<String>,
 }
@@ -139,26 +140,23 @@ pub struct AiEvent {
     pub created_at: String,
 }
 
-// Entrada do hook
+// Entrada do hook - tolerant deserialization
 #[derive(Debug, Deserialize)]
 pub struct HookPayload {
     pub hook_event_name: String,
+    #[serde(default)]
     pub session_id: Option<String>,
+    #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default)]
     pub transcript_path: Option<String>,
+    #[serde(default)]
     pub prompt: Option<String>,
-    pub prompt_id: Option<String>,
-    pub permission_mode: Option<String>,
-    pub effort: Option<String>,
-    pub model: Option<String>,
-    pub context_window: Option<u32>,
+    #[serde(default)]
     pub tool_name: Option<String>,
+    #[serde(default)]
     pub tool_input: Option<serde_json::Value>,
-    pub permission_suggestions: Option<serde_json::Value>,
-    pub stop_hook_active: Option<bool>,
-    pub background_tasks: Option<serde_json::Value>,
-    pub session_crons: Option<serde_json::Value>,
-    pub reason: Option<String>,
+    #[serde(default)]
     pub last_assistant_message: Option<String>,
 }
 

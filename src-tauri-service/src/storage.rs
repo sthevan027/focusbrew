@@ -77,6 +77,7 @@ impl Storage {
                     request_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL REFERENCES ai_sessions(session_id),
                     tool_name TEXT NOT NULL,
+                    input_hash TEXT,
                     created_at TIMESTAMP NOT NULL,
                     cleaned_at TIMESTAMP,
                     FOREIGN KEY (session_id) REFERENCES ai_sessions(session_id) ON DELETE CASCADE
@@ -400,6 +401,20 @@ impl Storage {
         Ok(())
     }
 
+    /// Reset ended_at to NULL (for UserPromptSubmit on existing session)
+    pub fn reset_session_ended_at(&self, session_id: &str) -> Result<(), String> {
+        let now = fmt_ts(Utc::now());
+
+        self.db
+            .execute(
+                "UPDATE ai_sessions SET ended_at = NULL, updated_at = ?1, last_event_at = ?2
+                 WHERE session_id = ?3",
+                params![now, now, session_id],
+            )
+            .map_err(|e| format!("Failed to reset session ended_at: {e}"))?;
+        Ok(())
+    }
+
     /// Update elapsed and waiting times
     pub fn update_ai_session_times(
         &self,
@@ -419,20 +434,31 @@ impl Storage {
         Ok(())
     }
 
-    /// Create pending request
+    /// Create pending request with optional input hash
     pub fn create_ai_request(
         &self,
         request_id: &str,
         session_id: &str,
         tool_name: &str,
     ) -> Result<(), String> {
+        self.create_ai_request_with_hash(request_id, session_id, tool_name, None)
+    }
+
+    /// Create pending request with input hash
+    pub fn create_ai_request_with_hash(
+        &self,
+        request_id: &str,
+        session_id: &str,
+        tool_name: &str,
+        input_hash: Option<&str>,
+    ) -> Result<(), String> {
         let now = fmt_ts(Utc::now());
 
         self.db
             .execute(
-                "INSERT INTO ai_requests (request_id, session_id, tool_name, created_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![request_id, session_id, tool_name, now],
+                "INSERT INTO ai_requests (request_id, session_id, tool_name, input_hash, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![request_id, session_id, tool_name, input_hash, now],
             )
             .map_err(|e| format!("Failed to create request: {e}"))?;
         Ok(())
@@ -443,7 +469,7 @@ impl Storage {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT request_id, session_id, tool_name, created_at, cleaned_at
+                "SELECT request_id, session_id, tool_name, input_hash, created_at, cleaned_at
                  FROM ai_requests WHERE session_id = ?1 AND cleaned_at IS NULL",
             )
             .map_err(|e| format!("Failed to prepare query: {e}"))?;
@@ -454,8 +480,9 @@ impl Storage {
                     request_id: row.get(0)?,
                     session_id: row.get(1)?,
                     tool_name: row.get(2)?,
-                    created_at: row.get(3)?,
-                    cleaned_at: row.get(4)?,
+                    input_hash: row.get(3)?,
+                    created_at: row.get(4)?,
+                    cleaned_at: row.get(5)?,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
@@ -493,7 +520,7 @@ impl Storage {
         Ok(())
     }
 
-    /// Create event record
+    /// Create event record and update session's last_event_at
     pub fn create_ai_event(
         &self,
         event_id: &str,
@@ -504,6 +531,7 @@ impl Storage {
     ) -> Result<(), String> {
         let now = fmt_ts(Utc::now());
 
+        // Insert event
         self.db
             .execute(
                 "INSERT INTO ai_events (event_id, session_id, hook_event_name, tool_name, error_type, created_at)
@@ -511,6 +539,16 @@ impl Storage {
                 params![event_id, session_id, hook_event_name, tool_name, error_type, now],
             )
             .map_err(|e| format!("Failed to create event: {e}"))?;
+
+        // Update session's last_event_at
+        self.db
+            .execute(
+                "UPDATE ai_sessions SET last_event_at = ?1, updated_at = ?2
+                 WHERE session_id = ?3",
+                params![now, now, session_id],
+            )
+            .map_err(|e| format!("Failed to update session last_event_at: {e}"))?;
+
         Ok(())
     }
 
@@ -585,14 +623,17 @@ impl Storage {
         Ok(results)
     }
 
-    /// Clean up old AI records
+    /// Clean up old AI records (not active sessions)
     pub fn cleanup_old_ai_records(&self, retention_days: u32) -> Result<(), String> {
         let cutoff = Utc::now() - Duration::days(retention_days as i64);
         let cutoff_str = fmt_ts(cutoff);
 
-        // Delete cascading through foreign keys
+        // Delete only completed/inactive sessions, not active ones (working, waiting_you)
         self.db
-            .execute("DELETE FROM ai_sessions WHERE created_at < ?1", params![cutoff_str])
+            .execute(
+                "DELETE FROM ai_sessions WHERE updated_at < ?1 AND state IN ('stopped', 'no_signal', 'done', 'error')",
+                params![cutoff_str]
+            )
             .map_err(|e| format!("Failed to cleanup ai_sessions: {e}"))?;
         Ok(())
     }

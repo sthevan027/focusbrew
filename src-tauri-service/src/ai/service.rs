@@ -31,8 +31,9 @@ impl AiService {
 
         match event_name.as_str() {
             "UserPromptSubmit" => {
-                // Create or update session with "working" state
+                // Create or update session with "working" state, zero out ended_at
                 storage.upsert_ai_session(session_id, cwd, "working")?;
+                storage.reset_session_ended_at(session_id)?;
 
                 // Record event (privacy: don't record prompt)
                 storage.create_ai_event(
@@ -48,6 +49,11 @@ impl AiService {
             }
 
             "PostToolUse" => {
+                // Create session if doesn't exist
+                if storage.get_ai_session(session_id).is_err() {
+                    storage.upsert_ai_session(session_id, cwd, "working")?;
+                }
+
                 // Keep state as working, record tool name
                 let tool_name = payload.tool_name.as_deref();
 
@@ -59,18 +65,24 @@ impl AiService {
                     None,
                 )?;
 
-                // Update last_tool
+                // Update last_tool and state
                 if tool_name.is_some() {
                     storage.upsert_ai_session(session_id, cwd, "working")?;
                 }
 
-                // If there's a matching pending request, clean it
+                // If there's a matching pending request with same input hash, clean it
                 if let Some(tool) = tool_name {
-                    if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
-                        for req in requests {
-                            if req.tool_name == tool {
-                                storage.clean_ai_request(&req.request_id)?;
-                                break;
+                    if let Ok(tool_input_json) = payload.tool_input.as_ref()
+                        .ok_or("Missing tool_input")
+                        .map(|v| v.to_string()) {
+                        let input_hash = super::utils::hash_request(&tool_input_json);
+
+                        if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
+                            for req in requests {
+                                if req.tool_name == tool && req.input_hash.as_deref() == Some(&input_hash) {
+                                    storage.clean_ai_request(&req.request_id)?;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -78,10 +90,13 @@ impl AiService {
             }
 
             "PostToolUseFailure" => {
-                // Keep state as working, record error type
-                let error_type = payload.tool_input.as_ref()
-                    .and_then(|v| v.get("error_type"))
-                    .and_then(|v| v.as_str());
+                // Create session if doesn't exist
+                if storage.get_ai_session(session_id).is_err() {
+                    storage.upsert_ai_session(session_id, cwd, "working")?;
+                }
+
+                // Keep state as working, record error type (generic only, no tool_input text)
+                let error_type = Some("error");
 
                 storage.create_ai_event(
                     &event_id,
@@ -90,6 +105,24 @@ impl AiService {
                     None,
                     error_type,
                 )?;
+
+                // Also try to clean matching pending request
+                if let Some(tool) = payload.tool_name.as_deref() {
+                    if let Ok(tool_input_json) = payload.tool_input.as_ref()
+                        .ok_or("Missing tool_input")
+                        .map(|v| v.to_string()) {
+                        let input_hash = super::utils::hash_request(&tool_input_json);
+
+                        if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
+                            for req in requests {
+                                if req.tool_name == tool && req.input_hash.as_deref() == Some(&input_hash) {
+                                    storage.clean_ai_request(&req.request_id)?;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             "PermissionRequest" => {
@@ -97,7 +130,12 @@ impl AiService {
                 let request_id = generate_uuid();
                 let tool_name = payload.tool_name.as_deref().unwrap_or("unknown");
 
-                storage.create_ai_request(&request_id, session_id, tool_name)?;
+                // Calculate input hash for matching
+                let input_hash = payload.tool_input.as_ref()
+                    .map(|v| v.to_string())
+                    .map(|s| super::utils::hash_request(&s));
+
+                storage.create_ai_request_with_hash(&request_id, session_id, tool_name, input_hash.as_deref())?;
 
                 storage.create_ai_event(
                     &event_id,
@@ -270,18 +308,8 @@ mod tests {
             cwd: Some("/test/path".to_string()),
             transcript_path: None,
             prompt: None,
-            prompt_id: None,
-            permission_mode: None,
-            effort: None,
-            model: None,
-            context_window: None,
             tool_name: None,
             tool_input: None,
-            permission_suggestions: None,
-            stop_hook_active: None,
-            background_tasks: None,
-            session_crons: None,
-            reason: None,
             last_assistant_message: None,
         };
 

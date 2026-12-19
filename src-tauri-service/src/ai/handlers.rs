@@ -6,7 +6,7 @@ use axum::{
     Json,
 };
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::api::AppState;
@@ -18,11 +18,6 @@ use super::service::AiService;
 pub struct ReportQuery {
     from: String,
     to: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct HookResponse {
-    status: String,
 }
 
 pub async fn post_ai_hook(
@@ -60,15 +55,14 @@ pub async fn post_ai_hook(
     // 6. Process event (non-blocking, handle errors gracefully)
     let service = AiService::new(state.storage.clone());
 
-    if let Err(_e) = service.process_hook_event(&payload).await {
+    if let Err(e) = service.process_hook_event(&payload).await {
         // Log error but don't fail the request (don't block Claude)
-        // In production, log this somewhere
+        // In production, log error type only
+        eprintln!("Hook processing error: {}", e);
     }
 
-    // 7. Always respond with 200 OK and empty status
-    (StatusCode::OK, Json(HookResponse {
-        status: "ok".to_string(),
-    })).into_response()
+    // 7. Always respond with 200 OK and EMPTY body
+    (StatusCode::OK, "").into_response()
 }
 
 pub async fn get_ai_state(
@@ -94,10 +88,20 @@ pub async fn get_ai_state(
         })).into_response(),
     };
 
+    drop(storage); // Release lock before creating service
+
     // 3. Build response with pending requests and elapsed time
+    let service = AiService::new(state.storage.clone());
     let mut session_snapshots = Vec::new();
+
     for session in sessions {
-        let pending_requests = match storage.get_pending_ai_requests(&session.session_id) {
+        // Calculate current state (applies timeout transitions)
+        let calculated_state = service.calculate_session_state(&session.session_id).await
+            .unwrap_or(session.state.clone());
+
+        let storage_guard = state.storage.lock().await;
+
+        let pending_requests = match storage_guard.get_pending_ai_requests(&session.session_id) {
             Ok(reqs) => reqs.into_iter().map(|req| {
                 let created_at = chrono::DateTime::parse_from_rfc3339(&req.created_at)
                     .ok()
@@ -115,15 +119,26 @@ pub async fn get_ai_state(
             Err(_) => vec![],
         };
 
+        // Get last tool from most recent PostToolUse or PermissionRequest event
+        let last_tool = storage_guard.get_ai_events(&session.session_id)
+            .ok()
+            .and_then(|events| {
+                events.iter()
+                    .find(|e| e.hook_event_name == "PostToolUse" || e.hook_event_name == "PermissionRequest")
+                    .and_then(|e| e.tool_name.clone())
+            });
+
+        drop(storage_guard);
+
         session_snapshots.push(SessionSnapshot {
             session_id: session.session_id,
             cwd: session.cwd,
-            state: session.state,
+            state: calculated_state,
             started_at: session.started_at,
             ended_at: session.ended_at,
             ai_elapsed_ms: session.ai_elapsed_ms,
             pending_requests,
-            last_tool: None,
+            last_tool,
         });
     }
 
@@ -320,12 +335,4 @@ mod tests {
         assert!(body.len() > 1_048_576);
     }
 
-    #[test]
-    fn test_hook_response_serialization() {
-        let response = HookResponse {
-            status: "ok".to_string(),
-        };
-        let json = serde_json::to_string(&response).unwrap();
-        assert_eq!(json, r#"{"status":"ok"}"#);
-    }
 }
