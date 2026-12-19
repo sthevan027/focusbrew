@@ -1,31 +1,41 @@
 use crate::models::{clamp_idle_threshold, clamp_retention_days, Config};
 use crate::storage::Storage;
+use crate::ai::handlers::{post_ai_hook, get_ai_state, get_ai_report};
+use crate::ai::auth::{AuthKeys, validate_bearer_token, KeyScope};
+use crate::ai::keystore::WindowsCredentialStore;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
     middleware,
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant, collections::HashMap};
 use tokio::sync::Mutex;
 
 #[derive(Clone)]
 pub struct AppState {
     pub storage: Arc<Mutex<Storage>>,
     pub config: Arc<Mutex<Config>>,
+    pub auth_keys: AuthKeys,
     pub started: Instant,
+    pub input_hashes: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl AppState {
     pub fn new(storage: Storage, config: Config) -> Self {
+        let keystore = Arc::new(WindowsCredentialStore);
+        let auth_keys = AuthKeys::new(keystore);
+
         AppState {
             storage: Arc::new(Mutex::new(storage)),
             config: Arc::new(Mutex::new(config)),
+            auth_keys,
             started: Instant::now(),
+            input_hashes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -51,8 +61,28 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/activities", get(get_activities))
         .route("/api/config", get(get_config).post(post_config))
         .route("/api/health", get(get_health))
+        .route("/api/ai/state", get(get_ai_state))
+        .route("/api/ai/report", get(get_ai_report))
+        .route("/api/ai/hook", post(post_ai_hook))
+        .layer(middleware::from_fn_with_state(state.clone(), check_hook_auth_before_body))
         .layer(middleware::from_fn(validate_host_header))
         .with_state(state)
+}
+// Middleware: Validate Bearer token EARLY for /api/ai/hook to reject bad auth before reading large body.
+// This prevents the Axum default body limit from blocking before authentication can fail.
+async fn check_hook_auth_before_body(
+    State(state): State<AppState>,
+    req: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, StatusCode> {
+    // Only validate early for the hook endpoint
+    if req.uri().path() == "/api/ai/hook" && req.method() == axum::http::Method::POST {
+        // Check auth headers without reading the body
+        if validate_bearer_token(req.headers(), &state.auth_keys, KeyScope::Hook).await.is_err() {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
+    Ok(next.run(req).await)
 }
 
 // Middleware: Validate Host header to prevent DNS rebinding attacks.
