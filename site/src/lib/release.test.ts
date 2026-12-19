@@ -91,6 +91,11 @@ describe("parseHighlights", () => {
     const body = "## ⚠️ Aviso\n\n### Como instalar\n\n- Passo 1\n\n## Novidades\n\n- **Nova feature**";
     expect(parseHighlights(body)).toEqual(["**Nova feature**"]);
   });
+
+  it("duas seções ignoradas seguidas: Aviso depois Instalação", () => {
+    const body = "## ⚠️ Aviso\n\n- não entra\n\n## Instalação\n\n- baixe o exe\n\n## Novidades\n\n- **item real**";
+    expect(parseHighlights(body)).toEqual(["**item real**"]);
+  });
 });
 
 describe("platform", () => {

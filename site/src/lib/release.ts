@@ -70,12 +70,15 @@ export function parseHighlights(body: string | null | undefined, max = 5): strin
       if (skipSection && level <= skipLevel) {
         // fim da seção ignorada: encontrou heading de mesmo ou maior nível
         skipSection = false;
-      } else if (!skipSection) {
-        // nova seção: verifica se deve ignorar
+        // testa se esse novo heading também deve ser ignorado
         if (SKIP_SECTION.test(line)) {
           skipSection = true;
           skipLevel = level;
         }
+      } else if (!skipSection && SKIP_SECTION.test(line)) {
+        // nova seção a ignorar
+        skipSection = true;
+        skipLevel = level;
       }
       continue;
     }
