@@ -1,6 +1,11 @@
 -- Criar tabelas para AI State Service (Fase 1a)
--- Data: 2026-12-15
--- Reversível: DROP TABLE ai_events, ai_requests, ai_work_spans, ai_sessions;
+-- Data: 2026-12-18
+-- Reversível:
+-- DOWN:
+-- DROP TABLE IF EXISTS ai_events;
+-- DROP TABLE IF EXISTS ai_requests;
+-- DROP TABLE IF EXISTS ai_work_spans;
+-- DROP TABLE IF EXISTS ai_sessions;
 
 CREATE TABLE ai_sessions (
   session_id TEXT PRIMARY KEY,
@@ -10,7 +15,9 @@ CREATE TABLE ai_sessions (
   ended_at TIMESTAMP,
   last_event_at TIMESTAMP NOT NULL,
   created_at TIMESTAMP NOT NULL,
-  updated_at TIMESTAMP NOT NULL
+  updated_at TIMESTAMP NOT NULL,
+  ai_elapsed_ms INTEGER NOT NULL DEFAULT 0,
+  ai_waiting_ms INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE ai_work_spans (

@@ -1,4 +1,5 @@
 use crate::models::ActivityRecord;
+use crate::ai::models::{AiSession, AiRequest, AiEvent};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection};
 
@@ -8,6 +9,8 @@ const OVERLAP_SECS: &str = "(MIN(julianday(COALESCE(ended_at, ?2)), julianday(?2
 pub struct Storage {
     pub db: Connection,
 }
+
+// Storage cannot be cloned due to Connection, but we can pass references via Arc<Mutex<_>>
 
 /// Fixed-width UTC timestamps (always millis + `Z`), so SQLite's text comparisons order correctly.
 pub fn fmt_ts(dt: DateTime<Utc>) -> String {
@@ -49,6 +52,50 @@ impl Storage {
                 );
                 CREATE INDEX IF NOT EXISTS idx_activities_started ON activities(started_at);
                 CREATE INDEX IF NOT EXISTS idx_activities_app ON activities(app_name);
+
+                CREATE TABLE IF NOT EXISTS ai_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    cwd TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'working',
+                    started_at TIMESTAMP NOT NULL,
+                    ended_at TIMESTAMP,
+                    last_event_at TIMESTAMP NOT NULL,
+                    created_at TIMESTAMP NOT NULL,
+                    updated_at TIMESTAMP NOT NULL,
+                    ai_elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                    ai_waiting_ms INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS ai_work_spans (
+                    span_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES ai_sessions(session_id),
+                    start_at TIMESTAMP NOT NULL,
+                    end_at TIMESTAMP,
+                    created_at TIMESTAMP NOT NULL,
+                    FOREIGN KEY (session_id) REFERENCES ai_sessions(session_id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS ai_requests (
+                    request_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES ai_sessions(session_id),
+                    tool_name TEXT NOT NULL,
+                    created_at TIMESTAMP NOT NULL,
+                    cleaned_at TIMESTAMP,
+                    FOREIGN KEY (session_id) REFERENCES ai_sessions(session_id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS ai_events (
+                    event_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES ai_sessions(session_id),
+                    hook_event_name TEXT NOT NULL,
+                    tool_name TEXT,
+                    error_type TEXT,
+                    created_at TIMESTAMP NOT NULL,
+                    FOREIGN KEY (session_id) REFERENCES ai_sessions(session_id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_ai_sessions_cwd ON ai_sessions(cwd);
+                CREATE INDEX IF NOT EXISTS idx_ai_sessions_created_at ON ai_sessions(created_at);
+                CREATE INDEX IF NOT EXISTS idx_ai_work_spans_session ON ai_work_spans(session_id);
+                CREATE INDEX IF NOT EXISTS idx_ai_requests_session ON ai_requests(session_id);
+                CREATE INDEX IF NOT EXISTS idx_ai_events_session ON ai_events(session_id);
                 ",
             )
             .map_err(|e| format!("Failed to init schema: {e}"))?;
@@ -70,6 +117,61 @@ impl Storage {
                 .execute("ALTER TABLE activities ADD COLUMN continued INTEGER NOT NULL DEFAULT 0", [])
                 .map_err(|e| format!("Failed to migrate schema: {e}"))?;
         }
+
+        // Add AI elapsed and waiting columns if missing
+        self.add_ai_elapsed_columns_if_missing()?;
+
+        Ok(())
+    }
+
+    /// Add ai_elapsed_ms and ai_waiting_ms columns to ai_sessions if missing
+    fn add_ai_elapsed_columns_if_missing(&self) -> Result<(), String> {
+        // Check if table exists
+        let table_exists: bool = self
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_sessions')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to check table existence: {e}"))?;
+
+        if !table_exists {
+            return Ok(());
+        }
+
+        // Check for ai_elapsed_ms column
+        let elapsed_present: bool = self
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_sessions') WHERE name = 'ai_elapsed_ms')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to inspect schema: {e}"))?;
+
+        if !elapsed_present {
+            self.db
+                .execute("ALTER TABLE ai_sessions ADD COLUMN ai_elapsed_ms INTEGER NOT NULL DEFAULT 0", [])
+                .map_err(|e| format!("Failed to add ai_elapsed_ms: {e}"))?;
+        }
+
+        // Check for ai_waiting_ms column
+        let waiting_present: bool = self
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_sessions') WHERE name = 'ai_waiting_ms')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to inspect schema: {e}"))?;
+
+        if !waiting_present {
+            self.db
+                .execute("ALTER TABLE ai_sessions ADD COLUMN ai_waiting_ms INTEGER NOT NULL DEFAULT 0", [])
+                .map_err(|e| format!("Failed to add ai_waiting_ms: {e}"))?;
+        }
+
         Ok(())
     }
 
@@ -171,5 +273,327 @@ impl Storage {
         self.db
             .query_row(&sql, params![fmt_ts(from), fmt_ts(to)], |row| row.get(0))
             .map_err(|e| format!("Idle query failed: {e}"))
+    }
+}
+
+// AI State Service methods
+impl Storage {
+    /// Create or update AI session
+    pub fn upsert_ai_session(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        state: &str,
+    ) -> Result<(), String> {
+        let now = fmt_ts(Utc::now());
+
+        // Check if exists
+        let exists: bool = self
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM ai_sessions WHERE session_id = ?1)",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to check session existence: {e}"))?;
+
+        if exists {
+            self.db
+                .execute(
+                    "UPDATE ai_sessions SET state = ?1, updated_at = ?2, last_event_at = ?3
+                     WHERE session_id = ?4",
+                    params![state, now, now, session_id],
+                )
+                .map_err(|e| format!("Failed to update session: {e}"))?;
+        } else {
+            self.db
+                .execute(
+                    "INSERT INTO ai_sessions
+                     (session_id, cwd, state, started_at, created_at, updated_at, last_event_at,
+                      ai_elapsed_ms, ai_waiting_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0)",
+                    params![session_id, cwd, state, now, now, now, now],
+                )
+                .map_err(|e| format!("Failed to insert session: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Get session by ID
+    pub fn get_ai_session(&self, session_id: &str) -> Result<AiSession, String> {
+        self.db
+            .query_row(
+                "SELECT session_id, cwd, state, started_at, ended_at, last_event_at,
+                        created_at, updated_at, ai_elapsed_ms, ai_waiting_ms
+                 FROM ai_sessions WHERE session_id = ?1",
+                params![session_id],
+                |row| {
+                    Ok(AiSession {
+                        session_id: row.get(0)?,
+                        cwd: row.get(1)?,
+                        state: row.get(2)?,
+                        started_at: row.get(3)?,
+                        ended_at: row.get(4)?,
+                        last_event_at: row.get(5)?,
+                        created_at: row.get(6)?,
+                        updated_at: row.get(7)?,
+                        ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
+                        ai_waiting_ms: row.get::<_, i64>(9)? as u64,
+                    })
+                },
+            )
+            .map_err(|e| format!("Failed to get session: {e}"))
+    }
+
+    /// Get all active sessions
+    pub fn get_all_ai_sessions(&self) -> Result<Vec<AiSession>, String> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT session_id, cwd, state, started_at, ended_at, last_event_at,
+                        created_at, updated_at, ai_elapsed_ms, ai_waiting_ms
+                 FROM ai_sessions ORDER BY created_at DESC",
+            )
+            .map_err(|e| format!("Failed to prepare query: {e}"))?;
+
+        let sessions = stmt
+            .query_map([], |row| {
+                Ok(AiSession {
+                    session_id: row.get(0)?,
+                    cwd: row.get(1)?,
+                    state: row.get(2)?,
+                    started_at: row.get(3)?,
+                    ended_at: row.get(4)?,
+                    last_event_at: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                    ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
+                    ai_waiting_ms: row.get::<_, i64>(9)? as u64,
+                })
+            })
+            .map_err(|e| format!("Query failed: {e}"))?;
+
+        let mut results = Vec::new();
+        for row in sessions {
+            results.push(row.map_err(|e| format!("Row mapping failed: {e}"))?);
+        }
+        Ok(results)
+    }
+
+    /// Update session state and end time
+    pub fn update_ai_session_state(
+        &self,
+        session_id: &str,
+        state: &str,
+        ended_at: Option<DateTime<Utc>>,
+    ) -> Result<(), String> {
+        let now = fmt_ts(Utc::now());
+        let ended_at_str = ended_at.map(fmt_ts);
+
+        self.db
+            .execute(
+                "UPDATE ai_sessions SET state = ?1, ended_at = ?2, updated_at = ?3, last_event_at = ?4
+                 WHERE session_id = ?5",
+                params![state, ended_at_str, now, now, session_id],
+            )
+            .map_err(|e| format!("Failed to update session state: {e}"))?;
+        Ok(())
+    }
+
+    /// Update elapsed and waiting times
+    pub fn update_ai_session_times(
+        &self,
+        session_id: &str,
+        ai_elapsed_ms: u64,
+        ai_waiting_ms: u64,
+    ) -> Result<(), String> {
+        let now = fmt_ts(Utc::now());
+
+        self.db
+            .execute(
+                "UPDATE ai_sessions SET ai_elapsed_ms = ?1, ai_waiting_ms = ?2, updated_at = ?3
+                 WHERE session_id = ?4",
+                params![ai_elapsed_ms as i64, ai_waiting_ms as i64, now, session_id],
+            )
+            .map_err(|e| format!("Failed to update session times: {e}"))?;
+        Ok(())
+    }
+
+    /// Create pending request
+    pub fn create_ai_request(
+        &self,
+        request_id: &str,
+        session_id: &str,
+        tool_name: &str,
+    ) -> Result<(), String> {
+        let now = fmt_ts(Utc::now());
+
+        self.db
+            .execute(
+                "INSERT INTO ai_requests (request_id, session_id, tool_name, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![request_id, session_id, tool_name, now],
+            )
+            .map_err(|e| format!("Failed to create request: {e}"))?;
+        Ok(())
+    }
+
+    /// Get pending requests for a session
+    pub fn get_pending_ai_requests(&self, session_id: &str) -> Result<Vec<AiRequest>, String> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT request_id, session_id, tool_name, created_at, cleaned_at
+                 FROM ai_requests WHERE session_id = ?1 AND cleaned_at IS NULL",
+            )
+            .map_err(|e| format!("Failed to prepare query: {e}"))?;
+
+        let requests = stmt
+            .query_map(params![session_id], |row| {
+                Ok(AiRequest {
+                    request_id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    tool_name: row.get(2)?,
+                    created_at: row.get(3)?,
+                    cleaned_at: row.get(4)?,
+                })
+            })
+            .map_err(|e| format!("Query failed: {e}"))?;
+
+        let mut results = Vec::new();
+        for row in requests {
+            results.push(row.map_err(|e| format!("Row mapping failed: {e}"))?);
+        }
+        Ok(results)
+    }
+
+    /// Clean specific request
+    pub fn clean_ai_request(&self, request_id: &str) -> Result<(), String> {
+        let now = fmt_ts(Utc::now());
+
+        self.db
+            .execute(
+                "UPDATE ai_requests SET cleaned_at = ?1 WHERE request_id = ?2",
+                params![now, request_id],
+            )
+            .map_err(|e| format!("Failed to clean request: {e}"))?;
+        Ok(())
+    }
+
+    /// Clean all pending requests for a session
+    pub fn clean_all_ai_requests(&self, session_id: &str) -> Result<(), String> {
+        let now = fmt_ts(Utc::now());
+
+        self.db
+            .execute(
+                "UPDATE ai_requests SET cleaned_at = ?1 WHERE session_id = ?2 AND cleaned_at IS NULL",
+                params![now, session_id],
+            )
+            .map_err(|e| format!("Failed to clean requests: {e}"))?;
+        Ok(())
+    }
+
+    /// Create event record
+    pub fn create_ai_event(
+        &self,
+        event_id: &str,
+        session_id: &str,
+        hook_event_name: &str,
+        tool_name: Option<&str>,
+        error_type: Option<&str>,
+    ) -> Result<(), String> {
+        let now = fmt_ts(Utc::now());
+
+        self.db
+            .execute(
+                "INSERT INTO ai_events (event_id, session_id, hook_event_name, tool_name, error_type, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![event_id, session_id, hook_event_name, tool_name, error_type, now],
+            )
+            .map_err(|e| format!("Failed to create event: {e}"))?;
+        Ok(())
+    }
+
+    /// Get events for a session
+    pub fn get_ai_events(&self, session_id: &str) -> Result<Vec<AiEvent>, String> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT event_id, session_id, hook_event_name, tool_name, error_type, created_at
+                 FROM ai_events WHERE session_id = ?1 ORDER BY created_at DESC",
+            )
+            .map_err(|e| format!("Failed to prepare query: {e}"))?;
+
+        let events = stmt
+            .query_map(params![session_id], |row| {
+                Ok(AiEvent {
+                    event_id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    hook_event_name: row.get(2)?,
+                    tool_name: row.get(3)?,
+                    error_type: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })
+            .map_err(|e| format!("Query failed: {e}"))?;
+
+        let mut results = Vec::new();
+        for row in events {
+            results.push(row.map_err(|e| format!("Row mapping failed: {e}"))?);
+        }
+        Ok(results)
+    }
+
+    /// Get sessions in date range
+    pub fn get_ai_sessions_in_range(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<AiSession>, String> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT session_id, cwd, state, started_at, ended_at, last_event_at,
+                        created_at, updated_at, ai_elapsed_ms, ai_waiting_ms
+                 FROM ai_sessions
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 ORDER BY created_at DESC",
+            )
+            .map_err(|e| format!("Failed to prepare query: {e}"))?;
+
+        let sessions = stmt
+            .query_map(params![fmt_ts(from), fmt_ts(to)], |row| {
+                Ok(AiSession {
+                    session_id: row.get(0)?,
+                    cwd: row.get(1)?,
+                    state: row.get(2)?,
+                    started_at: row.get(3)?,
+                    ended_at: row.get(4)?,
+                    last_event_at: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                    ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
+                    ai_waiting_ms: row.get::<_, i64>(9)? as u64,
+                })
+            })
+            .map_err(|e| format!("Query failed: {e}"))?;
+
+        let mut results = Vec::new();
+        for row in sessions {
+            results.push(row.map_err(|e| format!("Row mapping failed: {e}"))?);
+        }
+        Ok(results)
+    }
+
+    /// Clean up old AI records
+    pub fn cleanup_old_ai_records(&self, retention_days: u32) -> Result<(), String> {
+        let cutoff = Utc::now() - Duration::days(retention_days as i64);
+        let cutoff_str = fmt_ts(cutoff);
+
+        // Delete cascading through foreign keys
+        self.db
+            .execute("DELETE FROM ai_sessions WHERE created_at < ?1", params![cutoff_str])
+            .map_err(|e| format!("Failed to cleanup ai_sessions: {e}"))?;
+        Ok(())
     }
 }

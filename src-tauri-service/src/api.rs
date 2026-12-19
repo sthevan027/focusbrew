@@ -1,6 +1,8 @@
 use crate::models::{clamp_idle_threshold, clamp_retention_days, Config};
 use crate::storage::Storage;
 use crate::ai::handlers::{post_ai_hook, get_ai_state, get_ai_report};
+use crate::ai::auth::AuthKeys;
+use crate::ai::keystore::WindowsCredentialStore;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
@@ -18,14 +20,19 @@ use tokio::sync::Mutex;
 pub struct AppState {
     pub storage: Arc<Mutex<Storage>>,
     pub config: Arc<Mutex<Config>>,
+    pub auth_keys: AuthKeys,
     pub started: Instant,
 }
 
 impl AppState {
     pub fn new(storage: Storage, config: Config) -> Self {
+        let keystore = Arc::new(WindowsCredentialStore);
+        let auth_keys = AuthKeys::new(keystore);
+
         AppState {
             storage: Arc::new(Mutex::new(storage)),
             config: Arc::new(Mutex::new(config)),
+            auth_keys,
             started: Instant::now(),
         }
     }
@@ -48,6 +55,8 @@ pub struct ConfigUpdate {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    use tower_http::limit::RequestBodyLimitLayer;
+
     Router::new()
         .route("/api/activities", get(get_activities))
         .route("/api/config", get(get_config).post(post_config))
@@ -55,6 +64,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ai/hook", post(post_ai_hook))
         .route("/api/ai/state", get(get_ai_state))
         .route("/api/ai/report", get(get_ai_report))
+        .layer(RequestBodyLimitLayer::new(1_048_576)) // 1 MB limit
         .layer(middleware::from_fn(validate_host_header))
         .with_state(state)
 }

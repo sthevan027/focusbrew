@@ -105,6 +105,10 @@ pub struct AiSession {
     pub last_event_at: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub ai_elapsed_ms: u64,
+    #[serde(default)]
+    pub ai_waiting_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +146,7 @@ pub struct HookPayload {
     pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub transcript_path: Option<String>,
+    pub prompt: Option<String>,
     pub prompt_id: Option<String>,
     pub permission_mode: Option<String>,
     pub effort: Option<String>,
@@ -154,6 +159,7 @@ pub struct HookPayload {
     pub background_tasks: Option<serde_json::Value>,
     pub session_crons: Option<serde_json::Value>,
     pub reason: Option<String>,
+    pub last_assistant_message: Option<String>,
 }
 
 // Saída de /api/ai/state
@@ -218,6 +224,7 @@ pub struct ProjectReport {
 pub struct ToolReport {
     pub tool_name: String,
     pub calls: u32,
+    pub ai_time_ms: u64,
 }
 
 #[derive(Debug, Serialize)]
