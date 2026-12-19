@@ -33,7 +33,7 @@ export function Features() {
           const c = pt.how.cards[i];
           return (
             <article key={c.title} className="card card-secondary">
-              <div className={`shot-secondary ${c.img.includes("tema") ? "shot-secondary-crop" : ""}`}>
+              <div className="shot-secondary">
                 <img src={c.img} alt={c.alt} loading="lazy" />
               </div>
               <h3>{c.title}</h3>
