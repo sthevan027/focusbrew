@@ -109,8 +109,6 @@ pub struct AiSession {
     pub ai_elapsed_ms: u64,
     #[serde(default)]
     pub ai_waiting_ms: u64,
-    #[serde(default)]
-    pub open_span_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,7 +125,6 @@ pub struct AiRequest {
     pub request_id: String,
     pub session_id: String,
     pub tool_name: String,
-    pub input_hash: Option<String>,
     pub created_at: String,
     pub cleaned_at: Option<String>,
 }
@@ -143,6 +140,7 @@ pub struct AiEvent {
 }
 
 // Entrada do hook - tolerant deserialization
+// Extra fields are ignored by serde(deny_unknown_fields is NOT set)
 #[derive(Debug, Deserialize)]
 pub struct HookPayload {
     pub hook_event_name: String,
@@ -151,15 +149,9 @@ pub struct HookPayload {
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
-    pub transcript_path: Option<String>,
-    #[serde(default)]
-    pub prompt: Option<String>,
-    #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<serde_json::Value>,
-    #[serde(default)]
-    pub last_assistant_message: Option<String>,
 }
 
 // Saída de /api/ai/state

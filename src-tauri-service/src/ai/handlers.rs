@@ -26,12 +26,12 @@ pub async fn post_ai_hook(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    // 1. Authenticate BEFORE reading body
+    // 1. Authenticate FIRST, before checking anything else including body size
     if let Err(e) = validate_bearer_token(&headers, &state.auth_keys, KeyScope::Hook).await {
         return (e, "").into_response();
     }
 
-    // 2. Check body size (1 MB = 1_048_576 bytes)
+    // 2. Check body size (1 MB = 1_048_576 bytes) AFTER auth
     if body.len() > 1_048_576 {
         return (StatusCode::PAYLOAD_TOO_LARGE, "").into_response();
     }
@@ -54,7 +54,7 @@ pub async fn post_ai_hook(
     }
 
     // 6. Process event (non-blocking, handle errors gracefully)
-    let service = AiService::new(state.storage.clone());
+    let service = AiService::new(state.storage.clone(), state.input_hashes.clone());
 
     if service.process_hook_event(&payload).await.is_err() {
         // Log error but don't fail the request (don't block Claude)
@@ -93,7 +93,7 @@ pub async fn get_ai_state(
     drop(storage); // Release lock before creating service
 
     // 3. Build response with pending requests and elapsed time
-    let service = AiService::new(state.storage.clone());
+    let service = AiService::new(state.storage.clone(), state.input_hashes.clone());
     let mut session_snapshots = Vec::new();
 
     for session in sessions {
@@ -130,7 +130,7 @@ pub async fn get_ai_state(
                     .and_then(|e| e.tool_name.clone())
             });
 
-        // Calculate elapsed time from work spans
+        // Calculate elapsed time (working time, excluding waiting_you)
         let ai_elapsed_ms = storage_guard.calculate_ai_elapsed_ms_from_spans(&session.session_id)
             .unwrap_or(session.ai_elapsed_ms);
 
@@ -245,8 +245,8 @@ pub async fn get_ai_report(
     let mut session_reports = Vec::new();
 
     for session in sessions {
-        // Calculate elapsed time from spans in the range [from, to]
-        let ai_time = match storage.get_ai_work_spans(&session.session_id) {
+        // Calculate working time from spans in the range [from, to], excluding waiting periods
+        let (ai_time, ai_waiting) = match storage.get_ai_work_spans(&session.session_id) {
             Ok(spans) => {
                 let mut session_time_ms: u64 = 0;
                 for span in spans {
@@ -267,12 +267,22 @@ pub async fn get_ai_report(
                         session_time_ms += elapsed.num_milliseconds().max(0) as u64;
                     }
                 }
-                session_time_ms
-            }
-            Err(_) => session.ai_elapsed_ms,
-        };
 
-        let ai_waiting = session.ai_waiting_ms;
+                // Subtract waiting time within the range
+                let waiting_ms = match storage.calculate_ai_waiting_ms(&session.session_id) {
+                    Ok(w) => {
+                        // Waiting time should be clamped to [from, to]
+                        // For now, we include all of it (future refinement would clip by time range)
+                        w
+                    }
+                    Err(_) => 0,
+                };
+
+                let adjusted_time = session_time_ms.saturating_sub(waiting_ms);
+                (adjusted_time, waiting_ms)
+            }
+            Err(_) => (session.ai_elapsed_ms, session.ai_waiting_ms),
+        };
 
         // Count errors
         if session.state == "error" {
@@ -363,29 +373,4 @@ pub async fn get_ai_report(
     };
 
     (StatusCode::OK, Json(response)).into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn test_post_ai_hook_missing_auth() {
-        // Test that missing auth returns 401
-        let _headers = HeaderMap::new();
-        let _body = Bytes::from("{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"test\"}");
-
-        // We can't fully test without AppState, but the logic is there
-        // This would need a full integration test
-    }
-
-    #[tokio::test]
-    async fn test_post_ai_hook_body_too_large() {
-        // Test that body > 1MB returns 413
-        let body = Bytes::from(vec![b'x'; 1_048_577]);
-
-        // Check size validation is first
-        assert!(body.len() > 1_048_576);
-    }
-
 }

@@ -73,8 +73,8 @@ pub async fn run(state: AppState, stop: Arc<AtomicBool>) {
             if let Err(e) = storage.cleanup_old_records(retention) {
                 log::write(&format!("retention cleanup failed: {e}"));
             }
-            // Clean up old AI records (retention: 30 days for inactive sessions)
-            if let Err(e) = storage.cleanup_old_ai_records(30) {
+            // Clean up old AI records using configured retention
+            if let Err(e) = storage.cleanup_old_ai_records(retention) {
                 log::write(&format!("AI record cleanup failed: {e}"));
             }
             last_cleanup = Instant::now();

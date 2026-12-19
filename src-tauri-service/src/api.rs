@@ -13,7 +13,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant, collections::HashMap};
 use tokio::sync::Mutex;
 
 #[derive(Clone)]
@@ -22,6 +22,7 @@ pub struct AppState {
     pub config: Arc<Mutex<Config>>,
     pub auth_keys: AuthKeys,
     pub started: Instant,
+    pub input_hashes: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl AppState {
@@ -34,6 +35,7 @@ impl AppState {
             config: Arc::new(Mutex::new(config)),
             auth_keys,
             started: Instant::now(),
+            input_hashes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -55,24 +57,16 @@ pub struct ConfigUpdate {
 }
 
 pub fn build_router(state: AppState) -> Router {
-    use tower_http::limit::RequestBodyLimitLayer;
-
     Router::new()
         .route("/api/activities", get(get_activities))
         .route("/api/config", get(get_config).post(post_config))
         .route("/api/health", get(get_health))
         .route("/api/ai/state", get(get_ai_state))
         .route("/api/ai/report", get(get_ai_report))
-        // AI hook with size limit (1 MB)
-        .route(
-            "/api/ai/hook",
-            post(post_ai_hook)
-                .layer(RequestBodyLimitLayer::new(1_048_576))
-        )
+        .route("/api/ai/hook", post(post_ai_hook))
         .layer(middleware::from_fn(validate_host_header))
         .with_state(state)
 }
-
 // Middleware: Validate Host header to prevent DNS rebinding attacks.
 // This API is only ever called by this process's own reqwest client (Tauri backend),
 // never by browser JS, so CORS headers are not needed here.

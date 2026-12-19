@@ -1,7 +1,7 @@
 -- Criar tabelas para AI State Service (Fase 1a)
 -- Data: 2026-12-18
 -- Reversível: execute DOWN section below
--- DOWN:
+-- DOWN: (delete only ai_* tables, keep activities table)
 -- DROP TABLE IF EXISTS ai_events;
 -- DROP TABLE IF EXISTS ai_requests;
 -- DROP TABLE IF EXISTS ai_work_spans;
@@ -17,8 +17,7 @@ CREATE TABLE ai_sessions (
   created_at TIMESTAMP NOT NULL,
   updated_at TIMESTAMP NOT NULL,
   ai_elapsed_ms INTEGER NOT NULL DEFAULT 0,
-  ai_waiting_ms INTEGER NOT NULL DEFAULT 0,
-  open_span_id TEXT
+  ai_waiting_ms INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE ai_work_spans (
@@ -34,7 +33,6 @@ CREATE TABLE ai_requests (
   request_id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES ai_sessions(session_id),
   tool_name TEXT NOT NULL,
-  input_hash TEXT,
   created_at TIMESTAMP NOT NULL,
   cleaned_at TIMESTAMP,
   FOREIGN KEY (session_id) REFERENCES ai_sessions(session_id) ON DELETE CASCADE

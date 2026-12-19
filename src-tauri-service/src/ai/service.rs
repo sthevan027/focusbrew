@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::collections::HashMap;
 use super::models::*;
 use crate::storage::Storage;
 use chrono::Utc;
@@ -7,12 +8,14 @@ use super::utils::generate_uuid;
 
 pub struct AiService {
     storage: Arc<Mutex<Storage>>,
+    input_hashes: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl AiService {
-    pub fn new(storage: Arc<Mutex<Storage>>) -> Self {
+    pub fn new(storage: Arc<Mutex<Storage>>, input_hashes: Arc<Mutex<HashMap<String, String>>>) -> Self {
         AiService {
             storage,
+            input_hashes,
         }
     }
 
@@ -81,10 +84,12 @@ impl AiService {
                         .ok_or("Missing tool_input")
                         .map(|v| v.to_string()) {
                         let input_hash = super::utils::hash_request(&tool_input_json);
+                        let hashes = self.input_hashes.lock().await;
 
                         if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
                             for req in requests {
-                                if req.tool_name == tool && req.input_hash.as_deref() == Some(&input_hash) {
+                                if req.tool_name == tool && hashes.get(&req.request_id).map(|h| h.as_str()) == Some(&input_hash) {
+                                    drop(hashes);
                                     storage.clean_ai_request(&req.request_id)?;
                                     break;
                                 }
@@ -112,10 +117,12 @@ impl AiService {
                         .ok_or("Missing tool_input")
                         .map(|v| v.to_string()) {
                         let input_hash = super::utils::hash_request(&tool_input_json);
+                        let hashes = self.input_hashes.lock().await;
 
                         if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
                             for req in requests {
-                                if req.tool_name == tool && req.input_hash.as_deref() == Some(&input_hash) {
+                                if req.tool_name == tool && hashes.get(&req.request_id).map(|h| h.as_str()) == Some(&input_hash) {
+                                    drop(hashes);
                                     storage.clean_ai_request(&req.request_id)?;
                                     break;
                                 }
@@ -130,12 +137,16 @@ impl AiService {
                 let request_id = generate_uuid();
                 let tool_name = payload.tool_name.as_deref().unwrap_or("unknown");
 
-                // Calculate input hash for matching
-                let input_hash = payload.tool_input.as_ref()
-                    .map(|v| v.to_string())
-                    .map(|s| super::utils::hash_request(&s));
+                // Store input hash in memory (never in database for privacy)
+                if let Ok(tool_input_json) = payload.tool_input.as_ref()
+                    .ok_or("Missing tool_input")
+                    .map(|v| v.to_string()) {
+                    let input_hash = super::utils::hash_request(&tool_input_json);
+                    let mut hashes = self.input_hashes.lock().await;
+                    hashes.insert(request_id.clone(), input_hash);
+                }
 
-                storage.create_ai_request_with_hash(&request_id, session_id, tool_name, input_hash.as_deref())?;
+                storage.create_ai_request(&request_id, session_id, tool_name)?;
 
                 storage.create_ai_event(
                     &event_id,
@@ -248,29 +259,44 @@ impl AiService {
             .map(|dt| dt.with_timezone(&Utc));
 
         // Check for pending requests to determine waiting_you
-        let has_pending = storage.get_pending_ai_requests(session_id)
+        let pending_requests = storage.get_pending_ai_requests(session_id)
             .ok()
-            .map(|reqs| !reqs.is_empty())
-            .unwrap_or(false);
+            .unwrap_or_default();
+        let has_pending = !pending_requests.is_empty();
+
+        // Find oldest pending request (created_at)
+        let oldest_request_time = if has_pending {
+            pending_requests.iter().min_by_key(|r| &r.created_at)
+                .and_then(|r| chrono::DateTime::parse_from_rfc3339(&r.created_at)
+                    .ok()
+                    .map(|dt| dt.with_timezone(&Utc)))
+        } else {
+            None
+        };
 
         if let Some(last_event_time) = last_event {
             let elapsed = now.signed_duration_since(last_event_time);
 
-            // no_signal has highest priority (after 30 minutes)
-            if elapsed.num_minutes() >= 30
-                && (current_state == "working" || current_state == "waiting_you") {
+            // no_signal has highest priority (after 30 minutes of inactivity)
+            // But only if state is "working", not "waiting_you"
+            if elapsed.num_minutes() >= 30 && current_state == "working" {
                 return Ok("no_signal".to_string());
             }
 
             match current_state.as_str() {
                 "working" => {
-                    // Transition to waiting_you if pending request exists and >1s elapsed
-                    if has_pending && elapsed.num_seconds() > 1 {
-                        return Ok("waiting_you".to_string());
+                    // Transition to waiting_you if pending request exists and 1000+ ms elapsed from request creation
+                    if has_pending {
+                        if let Some(oldest_time) = oldest_request_time {
+                            let time_since_request = now.signed_duration_since(oldest_time);
+                            if time_since_request.num_milliseconds() >= 1000 {
+                                return Ok("waiting_you".to_string());
+                            }
+                        }
                     }
                 }
                 "waiting_you" => {
-                    // Stay in waiting_you if still has pending requests
+                    // Stay in waiting_you even after 30 minutes if still has pending requests
                     if !has_pending {
                         // No more pending, go back to working
                         return Ok("working".to_string());
@@ -332,7 +358,8 @@ mod tests {
         let storage = Arc::new(Mutex::new(
             Storage::open_memory().expect("Failed to create in-memory storage")
         ));
-        let _service = AiService::new(storage);
+        let hashes = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let _service = AiService::new(storage, hashes);
     }
 
     #[tokio::test]
@@ -340,17 +367,15 @@ mod tests {
         let storage = Arc::new(Mutex::new(
             Storage::open_memory().expect("Failed to create in-memory storage")
         ));
-        let service = AiService::new(storage.clone());
+        let hashes = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let service = AiService::new(storage.clone(), hashes);
 
         let payload = HookPayload {
             hook_event_name: "UserPromptSubmit".to_string(),
             session_id: Some("test-session".to_string()),
             cwd: Some("/test/path".to_string()),
-            transcript_path: None,
-            prompt: None,
             tool_name: None,
             tool_input: None,
-            last_assistant_message: None,
         };
 
         let result = service.process_hook_event(&payload).await;

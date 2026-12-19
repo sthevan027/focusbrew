@@ -340,7 +340,6 @@ impl Storage {
                         updated_at: row.get(7)?,
                         ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
                         ai_waiting_ms: row.get::<_, i64>(9)? as u64,
-                        open_span_id: None,
                     })
                 },
             )
@@ -371,7 +370,6 @@ impl Storage {
                     updated_at: row.get(7)?,
                     ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
                     ai_waiting_ms: row.get::<_, i64>(9)? as u64,
-                    open_span_id: None,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
@@ -492,7 +490,48 @@ impl Storage {
         Ok(results)
     }
 
-    /// Calculate elapsed working time from spans (excluding waiting_you and no_signal)
+    /// Calculate time spent with pending requests (waiting_you state)
+    pub fn calculate_ai_waiting_ms(&self, session_id: &str) -> Result<u64, String> {
+        // Get all requests (pending and cleaned) to calculate historical waiting time
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT created_at, cleaned_at FROM ai_requests WHERE session_id = ?1",
+            )
+            .map_err(|e| format!("Failed to prepare query: {e}"))?;
+
+        let all_requests: Vec<(String, String)> = stmt
+            .query_map(params![session_id], |row| {
+                let created_at: String = row.get(0)?;
+                let cleaned_at: Option<String> = row.get(1)?;
+                Ok((created_at, cleaned_at.unwrap_or_else(|| fmt_ts(chrono::Utc::now()))))
+            })
+            .map_err(|e| format!("Query failed: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Row mapping failed: {e}"))?;
+
+        // Calculate union of all waiting periods
+        let mut waiting_ms: u64 = 0;
+
+        for (created_at, end_at) in all_requests {
+            if let (Ok(created), Ok(ended)) = (
+                chrono::DateTime::parse_from_rfc3339(&created_at).map(|dt| dt.with_timezone(&chrono::Utc)),
+                chrono::DateTime::parse_from_rfc3339(&end_at).map(|dt| dt.with_timezone(&chrono::Utc)),
+            ) {
+                // Waiting starts 1 second after request creation
+                let wait_start = created + Duration::seconds(1);
+
+                // Calculate duration from wait_start to when it was cleaned/now
+                if ended > wait_start {
+                    let duration = ended.signed_duration_since(wait_start);
+                    waiting_ms += duration.num_milliseconds().max(0) as u64;
+                }
+            }
+        }
+
+        Ok(waiting_ms)
+    }
+
     pub fn calculate_ai_elapsed_ms_from_spans(&self, session_id: &str) -> Result<u64, String> {
         let spans = self.get_ai_work_spans(session_id)?;
         let mut total_ms: u64 = 0;
@@ -512,34 +551,25 @@ impl Storage {
             }
         }
 
-        Ok(total_ms)
+        // Subtract waiting time from total time
+        let waiting_ms = self.calculate_ai_waiting_ms(session_id).unwrap_or(0);
+        Ok(total_ms.saturating_sub(waiting_ms))
     }
 
-    /// Create pending request with optional input hash
+    /// Create pending request (input_hash is memory-only for privacy)
     pub fn create_ai_request(
         &self,
         request_id: &str,
         session_id: &str,
         tool_name: &str,
     ) -> Result<(), String> {
-        self.create_ai_request_with_hash(request_id, session_id, tool_name, None)
-    }
-
-    /// Create pending request with input hash
-    pub fn create_ai_request_with_hash(
-        &self,
-        request_id: &str,
-        session_id: &str,
-        tool_name: &str,
-        input_hash: Option<&str>,
-    ) -> Result<(), String> {
         let now = fmt_ts(Utc::now());
 
         self.db
             .execute(
-                "INSERT INTO ai_requests (request_id, session_id, tool_name, input_hash, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![request_id, session_id, tool_name, input_hash, now],
+                "INSERT INTO ai_requests (request_id, session_id, tool_name, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![request_id, session_id, tool_name, now],
             )
             .map_err(|e| format!("Failed to create request: {e}"))?;
         Ok(())
@@ -550,7 +580,7 @@ impl Storage {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT request_id, session_id, tool_name, input_hash, created_at, cleaned_at
+                "SELECT request_id, session_id, tool_name, created_at, cleaned_at
                  FROM ai_requests WHERE session_id = ?1 AND cleaned_at IS NULL",
             )
             .map_err(|e| format!("Failed to prepare query: {e}"))?;
@@ -561,9 +591,8 @@ impl Storage {
                     request_id: row.get(0)?,
                     session_id: row.get(1)?,
                     tool_name: row.get(2)?,
-                    input_hash: row.get(3)?,
-                    created_at: row.get(4)?,
-                    cleaned_at: row.get(5)?,
+                    created_at: row.get(3)?,
+                    cleaned_at: row.get(4)?,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
@@ -693,7 +722,6 @@ impl Storage {
                     updated_at: row.get(7)?,
                     ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
                     ai_waiting_ms: row.get::<_, i64>(9)? as u64,
-                    open_span_id: None,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
