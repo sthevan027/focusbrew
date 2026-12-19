@@ -861,13 +861,26 @@ impl Storage {
         Ok(results)
     }
 
-    /// Clean up old AI records (not active sessions)
-    pub fn cleanup_old_ai_records(&self, retention_days: u32) -> Result<(), String> {
+    /// Clean up old AI records (not active sessions). Returns the ids of the requests that
+    /// left with them, so that the memory kept about them can go too
+    pub fn cleanup_old_ai_records(&self, retention_days: u32) -> Result<Vec<String>, String> {
         let cutoff = Utc::now() - Duration::days(retention_days as i64);
         let cutoff_str = fmt_ts(cutoff);
 
         // Delete sessions that haven't had an event in retention_days (by last_event_at age)
         // Only keep currently-waiting sessions (waiting_you)
+        let request_ids = self
+            .db
+            .prepare(
+                "SELECT r.request_id FROM ai_requests r JOIN ai_sessions s USING (session_id)
+                 WHERE s.last_event_at < ?1 AND s.state NOT IN ('waiting_you')",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map(params![cutoff_str], |row| row.get(0))?
+                    .collect::<Result<Vec<String>, _>>()
+            })
+            .map_err(|e| format!("Failed to list old ai_requests: {e}"))?;
         self.db
             .execute(
                 "DELETE FROM ai_sessions
@@ -875,7 +888,7 @@ impl Storage {
                 params![cutoff_str]
             )
             .map_err(|e| format!("Failed to cleanup ai_sessions: {e}"))?;
-        Ok(())
+        Ok(request_ids)
     }
 
     pub fn drop_ai_tables(&self) -> Result<(), String> {

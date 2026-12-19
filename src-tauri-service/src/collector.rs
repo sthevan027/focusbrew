@@ -1,3 +1,4 @@
+use crate::ai::service::AiService;
 use crate::api::AppState;
 use crate::detector;
 use crate::log;
@@ -69,12 +70,13 @@ pub async fn run(state: AppState, stop: Arc<AtomicBool>) {
 
         if last_cleanup.elapsed() >= CLEANUP_EVERY {
             let retention = state.config.lock().await.retention_days;
-            let storage = state.storage.lock().await;
-            if let Err(e) = storage.cleanup_old_records(retention) {
+            if let Err(e) = state.storage.lock().await.cleanup_old_records(retention) {
                 log::write(&format!("retention cleanup failed: {e}"));
             }
             // Clean up old AI records using configured retention
-            if let Err(e) = storage.cleanup_old_ai_records(retention) {
+            let ai = AiService::new(state.storage.clone(), state.input_hashes.clone())
+                .with_request_agents(state.request_agents.clone());
+            if let Err(e) = ai.apply_retention(retention).await {
                 log::write(&format!("AI record cleanup failed: {e}"));
             }
             last_cleanup = Instant::now();

@@ -19,7 +19,7 @@
 - **Chave errada:** `401 Unauthorized`
 - **Chave do hook na rota de app:** `401 Unauthorized` (mesmo que válida)
 - **Host inválido:** `400 Bad Request` (checagem atual mantida)
-- **Corpo > 1 MB:** `413 Payload Too Large` (recusado sem travar Claude)
+- **Corpo > 32 MB:** `413 Payload Too Large` (recusado sem travar Claude)
 
 ---
 
@@ -92,7 +92,7 @@ Todos os eventos recebem resposta vazia NA HORA, sem atrasos. A folga de 1 s val
 - **Stop:** estado vira `"done"`, marca fim. Limpa os pedidos do agente principal; ver "Subagentes"
 - **StopFailure:** estado vira `"error"`, marca fim. Mesma regra de limpeza do `Stop`
 - **SessionEnd:** estado vira `"stopped"` (parada final), limpa pedidos pendentes
-- **Notification:** `permission_prompt` torna visível o pedido mais antigo ainda oculto; os outros tipos são só registrados
+- **Notification:** `permission_prompt` torna visível o pedido mais antigo ainda oculto. Com pergunta aberta, o primeiro aviso é o dela; um segundo aviso mostra também a permissão que espera (ver "Passagem do aviso"). Os outros tipos são só registrados
 
 #### Regras de privacidade
 
@@ -152,7 +152,7 @@ Gravar apenas:
 | Estado | Quando entra | Quando sai |
 |---|---|---|
 | `working` | `UserPromptSubmit`, `PostToolUse`, pedido respondido | `Stop`, `StopFailure`, pedido visível há mais de 1 s |
-| `waiting_you` | Pedido visível há mais de 1 s | `PostToolUse` correspondente, `PostToolUseFailure` correspondente, novo `UserPromptSubmit`, `Stop`, `SessionEnd` |
+| `waiting_you` | Pedido visível há mais de 1 s | `PostToolUse` correspondente, `PostToolUseFailure` correspondente, novo `UserPromptSubmit`, `Stop`, `SessionEnd`; a sessão sai da lista após 24 h sem evento |
 | `done` | `Stop` | 10 min depois → `stopped`; sem evento > 30 min → `no_signal` |
 | `error` | `StopFailure` | 10 min depois → `stopped` |
 | `stopped` | 10 min após `done` ou `error`, `SessionEnd` ou `Interrupt` | (final, limpeza por retenção) |
@@ -178,6 +178,16 @@ Em `AskUserQuestion`, `ExitPlanMode` e nos cartões do OpenBot o `PostToolUse` �
 - `Stop` e `StopFailure` fecham o pedido de subagente só quando o `id` dele já não está em `background_tasks`. É o que cobre o subagente parado sem resposta, que não envia `SubagentStop`. Sem a lista no evento, o pedido fica;
 - `SessionEnd` e `Interrupt` fecham tudo.
 
+Uma lista `background_tasks` com algum item sem `id` em texto vale como lista ausente: ninguém é fechado por ela. Lista vazia quer dizer que ninguém está vivo. `agent_id` que não é texto continua identificando um subagente, e `tool_calls` que não é lista é ignorado, sem recusar o evento.
+
+**Passagem do aviso:** o `Notification` não diz de qual chamada é o diálogo. Quando o pedido visível de uma permissão é fechado, por qualquer evento, o aviso passa para o pedido oculto mais antigo que já existia quando ele apareceu. Cada pergunta aberta consome um aviso; um aviso a mais mostra a permissão mais antiga ainda oculta.
+
+Limites, por falta de um sinal que diga qual chamada está na tela:
+
+- o aviso passado adiante pode cair num comando liberado sozinho que ainda está rodando; some quando ele termina;
+- se o Claude não mandar o aviso da própria pergunta (pessoa digitando, por exemplo), o aviso seguinte é contado como o dela e a permissão que espera atrás não aparece. O mesmo vale para um cartão do OpenBot sem aviso próprio;
+- depois de o serviço reiniciar, não se sabe se a pergunta já consumiu o aviso dela: todo aviso conta como dela.
+
 Depois de o serviço reiniciar, a origem se perde: um pedido de subagente aberto antes é tratado como do agente principal no `Stop` e no `UserPromptSubmit`.
 
 **Cartões do OpenBot:** param o agente até a pessoa responder. Valem na hora e saem com `question: true`. Lista exata, todos conferidos na descrição da ferramenta:
@@ -190,7 +200,7 @@ Os mesmos cartões podem chegar por `mcp__openbot__tool_call`. O serviço lê s�
 
 Ficaram fora, porque só esperam a pessoa às vezes: `submit_secret` (só sem `loginId`), `fill_card` (primeiro uso no site), `request_near_payment` (salvo regra do dono), `send_feedback`, `suggest_marketplace_app` e `user_computer`.
 
-Sessões em `stopped`, `done` ou `no_signal` sem evento há mais de 24 h saem da resposta de `/state`.
+Sessões sem nenhum evento há mais de 24 h saem da resposta de `/state`, em qualquer estado, mesmo com pedido aberto: é o caso da sessão que morre sem `SessionEnd`. Um evento novo a traz de volta. A limpeza por retenção apaga do banco e também da memória.
 
 **Nota:** o hash é guardado em memória durante a sessão, nunca no banco, para evitar limpeza errada quando a mesma ferramenta roda duas vezes.
 
@@ -387,7 +397,7 @@ CREATE INDEX idx_ai_events_session ON ai_events(session_id);
 | Hook key em rota de app | `401 Unauthorized` | Rejeitar |
 | App key em POST /api/ai/hook | `401 Unauthorized` | Rejeitar |
 | Host ≠ 127.0.0.1 | `400 Bad Request` | Rejeitar (checagem atual) |
-| Corpo > 1 MB | `413 Payload Too Large` | Rejeitar, não bloquear Claude |
+| Corpo > 32 MB | `413 Payload Too Large` | Rejeitar, não bloquear Claude |
 | JSON inválido | `400 Bad Request` | Rejeitar, não gravar, não bloquear Claude |
 | Falta `session_id` | `400 Bad Request` | Rejeitar, não gravar, não bloquear Claude |
 
@@ -484,7 +494,7 @@ CREATE INDEX idx_ai_events_session ON ai_events(session_id);
 - ✓ **S1:** Mudança de estado aparece em `/api/ai/state` em até 2 s
 - ✓ **S3:** Com serviço parado, integração desligada ou chave errada, Claude segue normal
 - ✓ Testes de máquina de estados (folga de 1 s, limpeza de pedido, "sem sinal")
-- ✓ Testes de segurança (401, chave do hook vs app, Host, corpo > 1 MB)
+- ✓ Testes de segurança (401, chave do hook vs app, Host, corpo > 32 MB)
 - ✓ `cargo test` e `clippy` passam
 - ✓ Rotas existentes continuam iguais
 - ✓ Migração reversível
