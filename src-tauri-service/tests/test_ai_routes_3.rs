@@ -57,6 +57,17 @@ impl Api {
         Api { router: build_router(state), path, hashes }
     }
 
+    /// O serviço reiniciou: mesmo banco, memória vazia.
+    fn restart(&mut self) {
+        let store = InMemoryKeyStore::new();
+        store.set_key("ai-hook-key", HOOK).unwrap();
+        store.set_key("ai-app-key", APP).unwrap();
+        let mut state = AppState::new(Storage::new(&self.path).unwrap(), Config::default());
+        state.auth_keys = AuthKeys::new(Arc::new(store));
+        self.hashes = state.input_hashes.clone();
+        self.router = build_router(state);
+    }
+
     async fn call(&self, method: &str, uri: &str, key: &str, body: Vec<u8>) -> (u16, String) {
         let req = Request::builder()
             .method(method)
@@ -230,10 +241,11 @@ async fn y03_tool_time_leaves_out_waiting_and_idle_time() {
 }
 
 #[tokio::test]
-async fn y04_right_key_keeps_the_1_mb_limit() {
+async fn y04_right_key_keeps_a_32_mb_limit() {
     let t = Api::new();
-    assert_eq!(t.call("POST", "/api/ai/hook", HOOK, vec![b'x'; 1_100_000]).await.0, 413);
-    assert_eq!(t.call("POST", "/api/ai/hook", HOOK, vec![b'x'; 3_000_000]).await.0, 413);
+    // Até o limite, o conteúdo é lido: lixo é recusado por não ser JSON.
+    assert_eq!(t.call("POST", "/api/ai/hook", HOOK, vec![b'x'; 3_000_000]).await.0, 400);
+    assert_eq!(t.call("POST", "/api/ai/hook", HOOK, vec![b'x'; 33 * 1024 * 1024]).await.0, 413);
 }
 
 #[tokio::test]
@@ -351,4 +363,72 @@ async fn y09_nothing_from_a_card_input_is_kept() {
         let sql = format!("SELECT COUNT(*) FROM {table} WHERE CAST({col} AS TEXT) LIKE '%SEGREDO%'");
         assert_eq!(t.count(&sql), 0, "{table}.{col}");
     }
+}
+
+/// Bash longo liberado sozinho + Write com diálogo aberto: o aviso não diz de qual é.
+#[tokio::test]
+async fn y10_the_alert_stays_while_the_dialog_is_open() {
+    let t = Api::new();
+    let write = json!({ "tool_name": "Write", "tool_input": { "file_path": "a.txt" } });
+    t.hook("PermissionRequest", "a", bash("sleep 60")).await;
+    t.ask("a", write.clone()).await;
+    t.hook("PostToolUse", "a", bash("sleep 60")).await;
+    assert_eq!(pending(&t, "a").await, [("Write".to_string(), false)]);
+    t.pass(1);
+    assert_eq!(t.state("a").await, "waiting_you");
+    t.hook("PostToolUse", "a", write.clone()).await;
+    assert!(pending(&t, "a").await.is_empty());
+
+    // Uma chamada feita depois do aviso não herda o lugar.
+    t.ask("b", write.clone()).await;
+    t.pass(1);
+    t.hook("PermissionRequest", "b", bash("sleep 60")).await;
+    t.hook("PostToolUse", "b", write).await;
+    assert!(pending(&t, "b").await.is_empty());
+}
+
+#[tokio::test]
+async fn y11_a_large_output_still_clears_the_request() {
+    let t = Api::new();
+    let mut done = bash("type big.log");
+    done["tool_response"] = json!({ "stdout": "x".repeat(3_000_000) });
+    t.ask("a", bash("type big.log")).await;
+    t.hook("PostToolUse", "a", done.clone()).await;
+    assert!(pending(&t, "a").await.is_empty());
+
+    t.ask("b", bash("type big.log")).await;
+    t.hook("PostToolBatch", "b", json!({ "tool_calls": [done.clone(), done] })).await;
+    assert!(pending(&t, "b").await.is_empty());
+}
+
+#[tokio::test]
+async fn y12_accepting_after_a_restart_clears_the_request() {
+    let mut t = Api::new();
+    let write = |f: &str| json!({ "tool_name": "Write", "tool_input": { "file_path": f } });
+    t.ask("a", write("old.txt")).await;
+    t.restart();
+    // Um pedido novo é achado pelo conteúdo, e não leva o antigo junto.
+    t.ask("a", write("new.txt")).await;
+    t.hook("PostToolUse", "a", write("new.txt")).await;
+    t.hook("PostToolBatch", "a", json!({ "tool_calls": [write("new.txt")] })).await;
+    assert_eq!(pending(&t, "a").await.len(), 1);
+    // Outra ferramenta não fecha o antigo; a mesma, sim.
+    t.hook("PostToolUse", "a", bash("ls")).await;
+    assert_eq!(pending(&t, "a").await.len(), 1);
+    t.hook("PostToolUse", "a", write("old.txt")).await;
+    assert!(pending(&t, "a").await.is_empty());
+
+    t.ask("b", write("old.txt")).await;
+    t.restart();
+    t.hook("PostToolUseFailure", "b", write("old.txt")).await;
+    assert!(pending(&t, "b").await.is_empty());
+}
+
+#[tokio::test]
+async fn y13_a_bad_batch_item_does_not_drop_the_others() {
+    let t = Api::new();
+    t.ask("a", bash("ls")).await;
+    let calls = json!([{ "tool_input": { "command": "x" } }, "lixo", null, { "tool_name": 7 }, bash("ls")]);
+    t.hook("PostToolBatch", "a", json!({ "tool_calls": calls })).await;
+    assert!(pending(&t, "a").await.is_empty());
 }

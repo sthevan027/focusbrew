@@ -56,23 +56,47 @@ fn ensure_span(storage: &Storage, session_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Close the oldest pending request that this finished tool call answers
+/// Close the pending request that this finished tool call answers: the oldest one with the
+/// same input. With `or_unknown_input`, when none has it, the oldest one of this tool whose input
+/// is not in memory: it was asked before the service restarted.
 fn close_request(
     storage: &Storage,
     hashes: &mut HashMap<String, String>,
     session_id: &str,
     tool: &str,
     input: Option<&serde_json::Value>,
+    or_unknown_input: bool,
 ) -> Result<(), String> {
     let input_hash = input.map(|v| hash_request(&v.to_string()));
-    let found = storage.get_pending_ai_requests(session_id)?.into_iter().find(|r| {
-        r.tool_name == tool
-            && (needs_person(tool)
-                || (input_hash.is_some() && hashes.get(&r.request_id) == input_hash.as_ref()))
-    });
+    let pending = storage.get_pending_ai_requests(session_id)?;
+    let same_tool = || pending.iter().filter(|r| r.tool_name == tool);
+    let found = if needs_person(tool) {
+        same_tool().next()
+    } else {
+        same_tool()
+            .find(|r| input_hash.is_some() && hashes.get(&r.request_id) == input_hash.as_ref())
+            .or_else(|| {
+                same_tool().find(|r| or_unknown_input && !hashes.contains_key(&r.request_id))
+            })
+    };
     if let Some(request) = found {
         storage.clean_ai_request(&request.request_id)?;
         hashes.remove(&request.request_id);
+
+        // The notification does not say which call has the dialog, and calls that Claude
+        // approves by itself are pending too, so the one shown may not be it. When it
+        // finishes, the next call that already existed takes its place: the alert may
+        // outlast the dialog, but never leaves while it is open.
+        if let Some(shown_at) = request.confirmed_at.as_ref().filter(|_| !needs_person(tool)) {
+            let next = pending.iter().find(|r| {
+                r.request_id != request.request_id
+                    && r.confirmed_at.is_none()
+                    && r.created_at <= *shown_at
+            });
+            if let Some(next) = next {
+                storage.confirm_ai_request(&next.request_id)?;
+            }
+        }
     }
     Ok(())
 }
@@ -155,7 +179,7 @@ impl AiService {
                 if let Some(tool) = tool_name {
                     storage.upsert_ai_session(session_id, cwd, "working")?;
                     let input = payload.tool_input.as_ref();
-                    close_request(&storage, &mut hashes, session_id, called_tool(tool, input), input)?;
+                    close_request(&storage, &mut hashes, session_id, called_tool(tool, input), input, true)?;
                 }
             }
 
@@ -166,7 +190,7 @@ impl AiService {
 
                 if let Some(tool) = tool_name {
                     let input = payload.tool_input.as_ref();
-                    close_request(&storage, &mut hashes, session_id, called_tool(tool, input), input)?;
+                    close_request(&storage, &mut hashes, session_id, called_tool(tool, input), input, true)?;
                 }
             }
 
@@ -176,7 +200,8 @@ impl AiService {
                 for call in payload.tool_calls.iter().flatten() {
                     let input = call.tool_input.as_ref();
                     let tool = called_tool(&call.tool_name, input);
-                    close_request(&storage, &mut hashes, session_id, tool, input)?;
+                    // The batch repeats calls already closed above, so only an exact match
+                    close_request(&storage, &mut hashes, session_id, tool, input, false)?;
                 }
             }
 

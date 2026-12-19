@@ -1,10 +1,10 @@
 use crate::models::{clamp_idle_threshold, clamp_retention_days, Config};
 use crate::storage::Storage;
-use crate::ai::handlers::{post_ai_hook, get_ai_state, get_ai_report};
+use crate::ai::handlers::{post_ai_hook, get_ai_state, get_ai_report, HOOK_BODY_LIMIT};
 use crate::ai::auth::{AuthKeys, validate_bearer_token, KeyScope};
 use crate::ai::keystore::WindowsCredentialStore;
 use axum::{
-    extract::{Query, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::StatusCode,
     middleware,
     routing::{get, post},
@@ -63,7 +63,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/health", get(get_health))
         .route("/api/ai/state", get(get_ai_state))
         .route("/api/ai/report", get(get_ai_report))
-        .route("/api/ai/hook", post(post_ai_hook))
+        .route("/api/ai/hook", post(post_ai_hook).layer(DefaultBodyLimit::max(HOOK_BODY_LIMIT)))
         .layer(middleware::from_fn_with_state(state.clone(), check_hook_auth_before_body))
         .layer(middleware::from_fn(validate_host_header))
         .with_state(state)

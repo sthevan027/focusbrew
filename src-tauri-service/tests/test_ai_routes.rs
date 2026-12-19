@@ -537,7 +537,7 @@ async fn h01_unused_fields_of_any_type_do_not_drop_the_event() {
 #[tokio::test]
 async fn h02_key_is_checked_before_the_body_size() {
     let t = Api::new();
-    let big = vec![b'x'; 1_200_000];
+    let big = vec![b'x'; 33 * 1024 * 1024];
     assert_eq!(t.call("POST", "/api/ai/hook", "wrong", big.clone()).await.0, 401);
     assert_eq!(t.call("POST", "/api/ai/hook", HOOK, big).await.0, 413);
 }

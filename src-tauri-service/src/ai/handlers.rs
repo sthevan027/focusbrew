@@ -16,6 +16,10 @@ use super::models::*;
 use super::auth::{validate_bearer_token, KeyScope};
 use super::service::AiService;
 
+/// Tool outputs can be large (files, images), and a refused event would leave its request open.
+/// `tool_response` is not kept, and the key is checked before any byte is read.
+pub const HOOK_BODY_LIMIT: usize = 32 * 1024 * 1024;
+
 #[derive(Debug, Deserialize)]
 pub struct ReportQuery {
     from: String,
@@ -28,12 +32,7 @@ pub async fn post_ai_hook(
     body: Bytes,
 ) -> impl IntoResponse {
     // Note: Bearer token is already validated by middleware (check_hook_auth_before_body)
-    // so we skip duplicate validation here
-
-    // 2. Check body size (1 MB = 1_048_576 bytes) AFTER auth
-    if body.len() > 1_048_576 {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "").into_response();
-    }
+    // so we skip duplicate validation here. The size limit is set on the route.
 
     // 3. Convert to string with tolerant deserialization
     let body_str = match std::str::from_utf8(&body) {

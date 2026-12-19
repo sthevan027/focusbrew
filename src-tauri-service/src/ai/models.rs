@@ -160,8 +160,19 @@ pub struct HookPayload {
     #[serde(default)]
     pub notification_type: Option<String>,
     /// Only in PostToolBatch
-    #[serde(default)]
+    #[serde(default, deserialize_with = "readable_calls")]
     pub tool_calls: Option<Vec<ToolCall>>,
+}
+
+/// One unreadable item must not drop the whole batch
+fn readable_calls<'de, D>(deserializer: D) -> Result<Option<Vec<ToolCall>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?;
+    Ok(items.map(|items| {
+        items.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect()
+    }))
 }
 
 #[derive(Debug, Deserialize)]
