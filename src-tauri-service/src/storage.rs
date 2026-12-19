@@ -545,7 +545,21 @@ impl Storage {
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&chrono::Utc)));
 
             if let Some(start_time) = start {
-                let end_time = end.unwrap_or_else(chrono::Utc::now);
+                let now = chrono::Utc::now();
+                let mut end_time = end.unwrap_or_else(|| now);
+
+                // If span is open (no end_at) and would exceed 30 min, truncate at 30 min (no_signal threshold)
+                if end.is_none() {
+                    let elapsed_since_start = now.signed_duration_since(start_time);
+                    let max_working_duration = chrono::Duration::minutes(30);
+
+                    if elapsed_since_start > max_working_duration {
+                        end_time = start_time + max_working_duration;
+                    } else {
+                        end_time = now;
+                    }
+                }
+
                 let elapsed = end_time.signed_duration_since(start_time);
                 total_ms += elapsed.num_milliseconds().max(0) as u64;
             }
@@ -704,8 +718,8 @@ impl Storage {
                 "SELECT session_id, cwd, state, started_at, ended_at, last_event_at,
                         created_at, updated_at, ai_elapsed_ms, ai_waiting_ms
                  FROM ai_sessions
-                 WHERE created_at >= ?1 AND created_at < ?2
-                 ORDER BY created_at DESC",
+                 WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at >= ?1)
+                 ORDER BY started_at DESC",
             )
             .map_err(|e| format!("Failed to prepare query: {e}"))?;
 
@@ -739,11 +753,11 @@ impl Storage {
         let cutoff_str = fmt_ts(cutoff);
 
         // Delete sessions that haven't had an event in retention_days (by last_event_at age)
-        // Keep active sessions (working, waiting_you) regardless of age
+        // Only keep currently-waiting sessions (waiting_you)
         self.db
             .execute(
                 "DELETE FROM ai_sessions
-                 WHERE last_event_at < ?1 AND state NOT IN ('working', 'waiting_you')",
+                 WHERE last_event_at < ?1 AND state NOT IN ('waiting_you')",
                 params![cutoff_str]
             )
             .map_err(|e| format!("Failed to cleanup ai_sessions: {e}"))?;

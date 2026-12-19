@@ -44,6 +44,13 @@ impl AiService {
                 storage.upsert_ai_session(session_id, cwd, "working")?;
                 storage.reset_session_ended_at(session_id)?;
 
+                // Close any previously open span (new prompt interrupts the previous one)
+                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
+                    if let Some(span) = spans.iter().find(|s| s.end_at.is_none()) {
+                        let _ = storage.end_ai_work_span(&span.span_id);
+                    }
+                }
+
                 // Open a new work span
                 let span_id = generate_uuid();
                 storage.create_ai_work_span(&span_id, session_id)?;
@@ -64,6 +71,14 @@ impl AiService {
             "PostToolUse" => {
                 // Keep state as working, record tool name
                 let tool_name = payload.tool_name.as_deref();
+
+                // If this is the first event for this session, create a span
+                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
+                    if spans.is_empty() {
+                        let span_id = generate_uuid();
+                        storage.create_ai_work_span(&span_id, session_id)?;
+                    }
+                }
 
                 storage.create_ai_event(
                     &event_id,
@@ -100,6 +115,14 @@ impl AiService {
             }
 
             "PostToolUseFailure" => {
+                // If this is the first event for this session, create a span
+                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
+                    if spans.is_empty() {
+                        let span_id = generate_uuid();
+                        storage.create_ai_work_span(&span_id, session_id)?;
+                    }
+                }
+
                 // Keep state as working, record error type (generic only, no tool_input text)
                 let error_type = Some("error");
 
@@ -133,6 +156,14 @@ impl AiService {
             }
 
             "PermissionRequest" => {
+                // If this is the first event for this session, create a span
+                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
+                    if spans.is_empty() {
+                        let span_id = generate_uuid();
+                        storage.create_ai_work_span(&span_id, session_id)?;
+                    }
+                }
+
                 // Create pending request, state will become waiting_you after 1 second
                 let request_id = generate_uuid();
                 let tool_name = payload.tool_name.as_deref().unwrap_or("unknown");
@@ -277,41 +308,35 @@ impl AiService {
         if let Some(last_event_time) = last_event {
             let elapsed = now.signed_duration_since(last_event_time);
 
-            // no_signal has highest priority (after 30 minutes of inactivity)
-            // But only if state is "working", not "waiting_you"
-            if elapsed.num_minutes() >= 30 && current_state == "working" {
+            // Check waiting_you first (has priority over no_signal)
+            if has_pending {
+                if let Some(oldest_time) = oldest_request_time {
+                    let time_since_request = now.signed_duration_since(oldest_time);
+                    if time_since_request.num_milliseconds() >= 1000 {
+                        return Ok("waiting_you".to_string());
+                    }
+                }
+            }
+
+            // no_signal check (only if not waiting_you and not in a pending state)
+            if !has_pending && elapsed.num_minutes() >= 30 && current_state == "working" {
                 return Ok("no_signal".to_string());
             }
 
             match current_state.as_str() {
                 "working" => {
-                    // Transition to waiting_you if pending request exists and 1000+ ms elapsed from request creation
-                    if has_pending {
-                        if let Some(oldest_time) = oldest_request_time {
-                            let time_since_request = now.signed_duration_since(oldest_time);
-                            if time_since_request.num_milliseconds() >= 1000 {
-                                return Ok("waiting_you".to_string());
-                            }
-                        }
-                    }
+                    // Keep working if no pending and no_signal threshold not met
                 }
                 "waiting_you" => {
-                    // Stay in waiting_you even after 30 minutes if still has pending requests
+                    // Stay in waiting_you as long as there are pending requests
                     if !has_pending {
                         // No more pending, go back to working
                         return Ok("working".to_string());
                     }
                 }
                 "done" | "error" => {
-                    // Transition to stopped after 10 minutes
+                    // Transition to stopped after 10 minutes (computed only, don't write to DB)
                     if elapsed.num_minutes() >= 10 {
-                        storage.update_ai_session_state(
-                            session_id,
-                            "stopped",
-                            session.ended_at.as_ref().and_then(|s|
-                                chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&Utc))
-                            ),
-                        )?;
                         return Ok("stopped".to_string());
                     }
                 }
