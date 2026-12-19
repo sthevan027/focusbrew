@@ -32,9 +32,10 @@ pub(super) async fn current(client: &AiClient, registry: &Registry) -> AiOvervie
     overview::build(registry, fetched, now())
 }
 
+/// Com a lista estragada, o widget fica desligado; o erro aparece em Configurações.
 pub(super) fn registry() -> Registry {
     super::env(&Keyring)
-        .map(|env| connect::load_registry(&env.registry))
+        .and_then(|env| connect::load_registry(&env.registry))
         .unwrap_or_default()
 }
 

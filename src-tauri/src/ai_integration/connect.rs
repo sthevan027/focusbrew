@@ -19,6 +19,8 @@ const CANNOT_WRITE: &str = "Não consegui gravar o arquivo de configuração do 
 const CANNOT_BACKUP: &str = "Não consegui guardar a cópia de segurança. Nada foi alterado.";
 const CANNOT_REGISTER: &str = "Não consegui guardar a lista de conexões do focusbrew.";
 const FOLDER_NOT_FOUND: &str = "Pasta não encontrada.";
+/// O que fica na cópia de segurança no lugar da chave do hook.
+const REMOVED_KEY: &str = "chave-removida-pelo-focusbrew";
 
 pub struct Env<'a> {
     /// A pasta do Claude Code do usuário (normalmente `~/.claude`).
@@ -43,13 +45,21 @@ pub struct Registry {
     pub targets: Vec<Connection>,
 }
 
-/// Sem arquivo = nada conectado. Um arquivo estragado é posto de lado.
-pub fn load_registry(path: &Path) -> Registry {
-    let Ok(raw) = fs::read(path) else { return Registry::default() };
-    serde_json::from_slice(&raw).unwrap_or_else(|_| {
-        let _ = crate::fsutil::quarantine(path, chrono::Utc::now().timestamp_millis());
-        Registry::default()
-    })
+/// Sem arquivo = nada conectado. Um arquivo estragado fica onde está e para
+/// tudo: tratá-lo como vazio apagaria as chaves e deixaria hooks esquecidos.
+pub fn load_registry(path: &Path) -> Result<Registry, String> {
+    let broken = || {
+        format!(
+            "A lista de conexões do focusbrew está estragada ou não pode ser lida. Nada foi alterado. \
+             Corrija o arquivo, ou apague-o e conecte de novo cada pasta antes de desconectar alguma: {}",
+            path.display()
+        )
+    };
+    match fs::read(path) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|_| broken()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Registry::default()),
+        Err(_) => Err(broken()),
+    }
 }
 
 fn save_registry(path: &Path, registry: &Registry) -> Result<(), String> {
@@ -176,17 +186,36 @@ fn backup_path(env: &Env, target: &Target, raw: &[u8]) -> PathBuf {
     env.backups.join(format!("{slug}-{hash}.json"))
 }
 
+/// A cópia de segurança nunca guarda a chave do hook: só ela é trocada, o resto
+/// do arquivo fica byte a byte.
+fn without_keys(env: &Env, raw: &[u8]) -> Result<Vec<u8>, String> {
+    let mut secrets = settings_file::our_keys(&settings_file::parse(raw)?);
+    secrets.extend(env.vault.get(keys::HOOK_KEY)?);
+    let mut text = String::from_utf8(raw.to_vec()).map_err(|_| CANNOT_BACKUP.to_string())?;
+    // Um valor curto não é uma chave nossa, e trocá-lo estragaria o resto.
+    for secret in secrets.iter().filter(|s| s.len() >= 16) {
+        text = text.replace(secret.as_str(), REMOVED_KEY);
+    }
+    Ok(text.into_bytes())
+}
+
 fn backup(env: &Env, target: &Target, raw: &[u8]) -> Result<(), String> {
-    let path = backup_path(env, target, raw);
+    let copy = without_keys(env, raw)?;
+    let path = backup_path(env, target, &copy);
     if path.exists() {
         return Ok(());
     }
-    write_atomic(&path, raw).map_err(|_| CANNOT_BACKUP.to_string())
+    write_atomic(&path, &copy).map_err(|_| CANNOT_BACKUP.to_string())
 }
 
 pub fn preview(env: &Env, target: &Target) -> Result<ConnectPreview, String> {
     let mut current = open(env, target)?;
     require_folder(&current.target)?;
+    load_registry(&env.registry)?;
+    let backup_file = match current.raw.as_deref() {
+        Some(raw) => Some(backup_path(env, &current.target, &without_keys(env, raw)?).display().to_string()),
+        None => None,
+    };
     let mut warnings = Vec::new();
     if current.settings.get("disableAllHooks").and_then(|v| v.as_bool()) == Some(true) {
         warnings.push("Os hooks estão desligados neste arquivo (disableAllHooks): o Claude não vai avisar o focusbrew.".to_string());
@@ -208,7 +237,7 @@ pub fn preview(env: &Env, target: &Target) -> Result<ConnectPreview, String> {
         file: current.file.display().to_string(),
         creates_file: current.raw.is_none(),
         events: settings_file::EVENTS.iter().map(|e| e.to_string()).collect(),
-        backup_file: current.raw.as_deref().map(|raw| backup_path(env, &current.target, raw).display().to_string()),
+        backup_file,
         warnings,
     })
 }
@@ -219,12 +248,12 @@ pub fn connect(env: &Env, target: &Target, label: Option<String>) -> Result<(), 
     require_folder(&current.target)?;
     // Falha cedo, antes de tocar no cofre ou no Git.
     settings_file::add_hooks(&mut current.settings, &env.hook_url, "preview")?;
+    let before = load_registry(&env.registry)?;
     git::protect(&current.real)?;
     if current.real != current.file {
         git::protect(&current.file)?;
     }
 
-    let before = load_registry(&env.registry);
     let undo = |error: String| {
         let _ = save_registry(&env.registry, &before);
         if before.targets.is_empty() {
@@ -258,7 +287,7 @@ pub fn connect(env: &Env, target: &Target, label: Option<String>) -> Result<(), 
 /// Tira só os hooks do focusbrew. Sem nenhum destino, apaga as duas chaves.
 pub fn disconnect(env: &Env, target: &Target) -> Result<(), String> {
     let mut current = open(env, target)?;
-    let mut registry = load_registry(&env.registry);
+    let mut registry = load_registry(&env.registry)?;
     let found = registry.targets.iter().position(|c| same_target(&c.target, &current.target));
 
     if let Some(raw) = &current.raw {
@@ -291,8 +320,8 @@ pub fn disconnect(env: &Env, target: &Target) -> Result<(), String> {
 }
 
 /// O `~/.claude` vem sempre primeiro, conectado ou não.
-pub fn status(env: &Env) -> IntegrationStatus {
-    let registry = load_registry(&env.registry);
+pub fn status(env: &Env) -> Result<IntegrationStatus, String> {
+    let registry = load_registry(&env.registry)?;
     let present = |name| env.vault.get(name).ok().flatten();
     let hook_key = present(keys::HOOK_KEY).filter(|_| present(keys::APP_KEY).is_some());
     let check = |target: &Target| {
@@ -311,7 +340,7 @@ pub fn status(env: &Env) -> IntegrationStatus {
     targets.extend(registry.targets.iter().filter(|c| c.target != Target::ClaudeUser).map(|c| {
         IntegrationTarget { target: c.target.clone(), label: c.label.clone(), status: check(&c.target) }
     }));
-    IntegrationStatus { targets }
+    Ok(IntegrationStatus { targets })
 }
 
 #[cfg(test)]
@@ -367,7 +396,7 @@ mod tests {
         }
 
         fn statuses(&self) -> Vec<TargetStatus> {
-            status(&self.env()).targets.iter().map(|t| t.status).collect()
+            status(&self.env()).unwrap().targets.iter().map(|t| t.status).collect()
         }
     }
 
@@ -392,7 +421,7 @@ mod tests {
         connect(&s.env(), &s.folder(), Some("  thomas  ".into())).unwrap();
         assert_eq!(s.keys(), 2);
         assert_eq!(s.statuses(), [TargetStatus::Disconnected, TargetStatus::Connected]);
-        assert_eq!(status(&s.env()).targets[1].label.as_deref(), Some("thomas"));
+        assert_eq!(status(&s.env()).unwrap().targets[1].label.as_deref(), Some("thomas"));
         let hook = &s.json()["hooks"]["Stop"][0]["hooks"][0];
         let key = s.vault.get(keys::HOOK_KEY).unwrap().unwrap();
         assert_eq!(hook["headers"]["Authorization"], format!("Bearer {key}"));
@@ -427,7 +456,7 @@ mod tests {
         assert_eq!(s.json()["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(s.json()["model"], "opus");
         assert_eq!(fs::read_to_string(p.backup_file.unwrap()).unwrap(), original);
-        assert_eq!(status(&s.env()).targets.len(), 2);
+        assert_eq!(status(&s.env()).unwrap().targets.len(), 2);
 
         disconnect(&s.env(), &s.folder()).unwrap();
         assert_eq!(s.json(), serde_json::from_str::<Value>(original).unwrap());
@@ -501,6 +530,54 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // A chave nunca vai para a cópia de segurança; o resto do arquivo fica byte a byte.
+    #[test]
+    fn backups_never_hold_the_hook_key() {
+        let s = Sandbox::new();
+        s.put(r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say"}]}]}}"#);
+        connect(&s.env(), &s.folder(), None).unwrap();
+        let key = s.vault.get(keys::HOOK_KEY).unwrap().unwrap();
+        let connected = fs::read_to_string(s.file()).unwrap();
+
+        // reconectar, depois de a chave do cofre se perder: a antiga também não sai
+        s.vault.delete(keys::HOOK_KEY).unwrap();
+        let copy = preview(&s.env(), &s.folder()).unwrap().backup_file.unwrap();
+        connect(&s.env(), &s.folder(), None).unwrap();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), connected.replace(&key, "chave-removida-pelo-focusbrew"));
+        let new_key = s.vault.get(keys::HOOK_KEY).unwrap().unwrap();
+        assert_ne!(new_key, key);
+
+        disconnect(&s.env(), &s.folder()).unwrap();
+        let copies: Vec<String> = fs::read_dir(s.env().backups)
+            .unwrap()
+            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        // sem a chave, o arquivo antes e depois de reconectar é o mesmo: uma cópia só
+        assert_eq!(copies.len(), 2);
+        assert!(copies.iter().all(|c| !c.contains(&key) && !c.contains(&new_key)));
+    }
+
+    // Uma lista estragada não pode virar "nada conectado": isso apagaria as chaves.
+    #[test]
+    fn a_broken_connection_list_stops_everything_and_is_left_alone() {
+        let s = Sandbox::new();
+        connect(&s.env(), &Target::ClaudeUser, None).unwrap();
+        connect(&s.env(), &s.folder(), None).unwrap();
+        let hooks = fs::read(s.file()).unwrap();
+        fs::write(s.env().registry, "{ broken").unwrap();
+        fs::create_dir_all(s.root.join("other")).unwrap();
+        let other = Target::Folder { path: s.root.join("other").to_str().unwrap().to_string() };
+
+        assert!(preview(&s.env(), &other).is_err());
+        assert!(connect(&s.env(), &other, None).is_err());
+        assert!(disconnect(&s.env(), &s.folder()).is_err());
+        assert!(status(&s.env()).is_err());
+        assert_eq!(s.keys(), 2);
+        assert_eq!(fs::read(s.file()).unwrap(), hooks);
+        assert!(!s.root.join("other").join(".claude").exists());
+        assert_eq!(fs::read_to_string(s.env().registry).unwrap(), "{ broken");
+    }
+
     #[test]
     fn errors_never_carry_a_key() {
         let s = Sandbox::new();
@@ -514,7 +591,7 @@ mod tests {
             preview(&s.env(), &s.folder()).unwrap_err(),
         ];
         assert!(errors.iter().all(|e| !e.contains(&key)));
-        assert!(!serde_json::to_string(&status(&s.env())).unwrap().contains(&key));
+        assert!(!serde_json::to_string(&status(&s.env()).unwrap()).unwrap().contains(&key));
     }
 
     #[test]

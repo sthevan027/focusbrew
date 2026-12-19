@@ -80,6 +80,22 @@ fn event_groups<'a>(settings: &'a Settings, event: &str) -> impl Iterator<Item =
         .flatten()
 }
 
+/// As chaves que os hooks do focusbrew levam no arquivo, em qualquer evento.
+pub fn our_keys(settings: &Settings) -> Vec<String> {
+    let events = settings.get("hooks").and_then(Value::as_object);
+    events
+        .into_iter()
+        .flat_map(|events| events.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .flat_map(group_hooks)
+        .filter(|hook| is_ours(hook))
+        .filter_map(|hook| hook.pointer("/headers/Authorization").and_then(Value::as_str))
+        .filter_map(|value| value.strip_prefix("Bearer "))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Tira os hooks do focusbrew. Só apaga um grupo, evento ou a chave `hooks`
 /// quando ficou vazio por causa da remoção.
 pub fn remove_hooks(settings: &mut Settings) -> bool {

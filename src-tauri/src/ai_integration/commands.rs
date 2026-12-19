@@ -54,7 +54,7 @@ pub async fn get_ai_report(from: Option<String>, to: Option<String>) -> Result<V
 
 #[tauri::command]
 pub async fn ai_integration_status(app: AppHandle) -> Result<IntegrationStatus, String> {
-    blocking(app, |env| Ok(connect::status(env))).await
+    blocking(app, |env| connect::status(env)).await
 }
 
 #[tauri::command]
@@ -66,7 +66,7 @@ pub async fn ai_preview_connect(target: Target, app: AppHandle) -> Result<Connec
 pub async fn ai_connect(target: Target, label: Option<String>, app: AppHandle) -> Result<IntegrationStatus, String> {
     blocking(app, move |env| {
         connect::connect(env, &target, label)?;
-        Ok(connect::status(env))
+        connect::status(env)
     })
     .await
 }
@@ -75,7 +75,7 @@ pub async fn ai_connect(target: Target, label: Option<String>, app: AppHandle) -
 pub async fn ai_disconnect(target: Target, app: AppHandle) -> Result<IntegrationStatus, String> {
     blocking(app, move |env| {
         connect::disconnect(env, &target)?;
-        Ok(connect::status(env))
+        connect::status(env)
     })
     .await
 }
