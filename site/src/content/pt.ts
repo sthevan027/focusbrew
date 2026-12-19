@@ -139,6 +139,9 @@ export const pt = {
       },
     ],
   },
+  cta: {
+    title: "Comece agora. Sem custo, sem signup.",
+  },
   footer: {
     made: "Feito por Sthevan · MIT",
     disclaimer: "Projeto pessoal e código aberto. Não afiliado a nenhuma empresa.",

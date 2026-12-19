@@ -6,6 +6,7 @@ import { Panel } from "./components/Panel";
 import { Privacy } from "./components/Privacy";
 import { Install } from "./components/Install";
 import { Changelog } from "./components/Changelog";
+import { CTA } from "./components/CTA";
 import { Footer } from "./components/Footer";
 import { useReleases } from "./lib/useReleases";
 
@@ -23,6 +24,7 @@ export default function App() {
         <Privacy />
         <Install />
         <Changelog releases={list} />
+        <CTA release={list?.[0]} />
       </main>
       <Footer />
     </div>
