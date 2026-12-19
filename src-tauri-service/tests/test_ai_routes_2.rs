@@ -77,6 +77,12 @@ impl Api {
         self.call("POST", "/api/ai/hook", HOOK, v.to_string().into_bytes()).await
     }
 
+    /// Permissão que o Claude mostrou na tela: o aviso chega segundos depois do pedido.
+    async fn ask(&self, id: &str, extra: Value) {
+        self.hook("PermissionRequest", id, extra).await;
+        self.hook("Notification", id, json!({ "notification_type": "permission_prompt" })).await;
+    }
+
     async fn hook(&self, event: &str, id: &str, extra: Value) {
         let res = self.hook_in("C:/proj", event, id, extra).await;
         assert_eq!(res, (200, String::new()), "{event} deve responder 200 com corpo vazio");
@@ -192,7 +198,7 @@ async fn x03_waiting_stays_out_of_the_total_with_two_prompts() {
     t.hook("Stop", "a", json!({})).await;
     t.hook("UserPromptSubmit", "a", json!({})).await;
     t.pass(5);
-    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.ask("a", bash("ls")).await;
     t.pass(20);
     t.hook("PostToolUse", "a", bash("ls")).await;
     t.pass(5);
@@ -205,8 +211,8 @@ async fn x04_two_requests_at_once_count_the_wait_once() {
     let t = Api::new();
     t.hook("UserPromptSubmit", "a", json!({})).await;
     t.pass(15);
-    t.hook("PermissionRequest", "a", bash("ls")).await;
-    t.hook("PermissionRequest", "a", bash("rm")).await;
+    t.ask("a", bash("ls")).await;
+    t.ask("a", bash("rm")).await;
     t.pass(10);
     t.hook("PostToolUse", "a", bash("ls")).await;
     t.hook("PostToolUse", "a", bash("rm")).await;
@@ -219,7 +225,7 @@ async fn x04_two_requests_at_once_count_the_wait_once() {
 async fn x05_waiting_outside_the_period_is_not_subtracted() {
     let t = Api::new();
     t.hook("UserPromptSubmit", "a", json!({})).await;
-    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.ask("a", bash("ls")).await;
     t.pass(20);
     t.hook("PostToolUse", "a", bash("ls")).await;
     t.pass(10);

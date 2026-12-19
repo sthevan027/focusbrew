@@ -56,6 +56,8 @@ pub enum HookEventName {
     StopFailure,
     SessionEnd,
     Notification,
+    PostToolBatch,
+    Interrupt,
 }
 
 impl HookEventName {
@@ -69,6 +71,8 @@ impl HookEventName {
             HookEventName::StopFailure => "StopFailure",
             HookEventName::SessionEnd => "SessionEnd",
             HookEventName::Notification => "Notification",
+            HookEventName::PostToolBatch => "PostToolBatch",
+            HookEventName::Interrupt => "Interrupt",
         }
     }
 
@@ -82,6 +86,8 @@ impl HookEventName {
             "StopFailure" => Some(HookEventName::StopFailure),
             "SessionEnd" => Some(HookEventName::SessionEnd),
             "Notification" => Some(HookEventName::Notification),
+            "PostToolBatch" => Some(HookEventName::PostToolBatch),
+            "Interrupt" => Some(HookEventName::Interrupt),
             _ => None,
         }
     }
@@ -123,6 +129,8 @@ pub struct AiRequest {
     pub tool_name: String,
     pub created_at: String,
     pub cleaned_at: Option<String>,
+    /// When the request became visible to the person. None: Claude may have approved it alone.
+    pub confirmed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +154,19 @@ pub struct HookPayload {
     pub cwd: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_input: Option<serde_json::Value>,
+    /// Only in Notification (ex.: "permission_prompt")
+    #[serde(default)]
+    pub notification_type: Option<String>,
+    /// Only in PostToolBatch
+    #[serde(default)]
+    pub tool_calls: Option<Vec<ToolCall>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ToolCall {
+    pub tool_name: String,
     #[serde(default)]
     pub tool_input: Option<serde_json::Value>,
 }

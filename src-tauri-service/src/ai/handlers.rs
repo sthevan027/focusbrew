@@ -115,7 +115,7 @@ pub async fn get_ai_state(
         let storage_guard = state.storage.lock().await;
 
         let pending_requests = match storage_guard.get_pending_ai_requests(&session.session_id) {
-            Ok(reqs) => reqs.into_iter().map(|req| {
+            Ok(reqs) => reqs.into_iter().filter(|req| req.confirmed_at.is_some()).map(|req| {
                 let created_at = chrono::DateTime::parse_from_rfc3339(&req.created_at)
                     .ok()
                     .map(|dt| dt.with_timezone(&Utc))

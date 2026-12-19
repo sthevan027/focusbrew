@@ -19,6 +19,8 @@ async fn test_process_user_prompt_submit_creates_session() {
         cwd: Some("/test/path".to_string()),
         tool_name: None,
         tool_input: None,
+        notification_type: None,
+        tool_calls: None,
     };
 
     let result = service.process_hook_event(&payload).await;
@@ -49,6 +51,8 @@ async fn test_permission_request_creates_pending_request() {
         cwd: Some("/test/path".to_string()),
         tool_name: None,
         tool_input: None,
+        notification_type: None,
+        tool_calls: None,
     };
 
     service.process_hook_event(&init_payload).await.unwrap();
@@ -60,6 +64,8 @@ async fn test_permission_request_creates_pending_request() {
         cwd: Some("/test/path".to_string()),
         tool_name: Some("bash".to_string()),
         tool_input: Some(serde_json::json!({"command": "SECRET_COMMAND"})),
+        notification_type: None,
+        tool_calls: None,
     };
 
     let result = service.process_hook_event(&perm_payload).await;
@@ -90,6 +96,8 @@ async fn test_stop_event_ends_session_with_done_state() {
         cwd: Some("/test/path".to_string()),
         tool_name: None,
         tool_input: None,
+        notification_type: None,
+        tool_calls: None,
     };
 
     service.process_hook_event(&init_payload).await.unwrap();
@@ -101,6 +109,8 @@ async fn test_stop_event_ends_session_with_done_state() {
         cwd: Some("/test/path".to_string()),
         tool_name: None,
         tool_input: None,
+        notification_type: None,
+        tool_calls: None,
     };
 
     let result = service.process_hook_event(&stop_payload).await;
@@ -132,6 +142,8 @@ async fn test_multiple_sessions_simultaneously() {
             cwd: Some(format!("/path/{}", i)),
             tool_name: None,
             tool_input: None,
+            notification_type: None,
+            tool_calls: None,
         };
 
         service.process_hook_event(&payload).await.unwrap();
@@ -161,6 +173,8 @@ async fn test_clean_pending_request_on_post_tool_use() {
         cwd: Some("/test/path".to_string()),
         tool_name: None,
         tool_input: None,
+        notification_type: None,
+        tool_calls: None,
     };
 
     service.process_hook_event(&init_payload).await.unwrap();
@@ -172,6 +186,8 @@ async fn test_clean_pending_request_on_post_tool_use() {
         cwd: Some("/test/path".to_string()),
         tool_name: Some("bash".to_string()),
         tool_input: Some(serde_json::json!({"command": "ls"})),
+        notification_type: None,
+        tool_calls: None,
     };
 
     service.process_hook_event(&perm_payload).await.unwrap();
@@ -189,6 +205,8 @@ async fn test_clean_pending_request_on_post_tool_use() {
         cwd: Some("/test/path".to_string()),
         tool_name: Some("bash".to_string()),
         tool_input: Some(serde_json::json!({"command": "ls"})),
+        notification_type: None,
+        tool_calls: None,
     };
 
     service.process_hook_event(&use_payload).await.unwrap();
