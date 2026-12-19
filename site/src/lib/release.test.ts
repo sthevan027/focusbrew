@@ -81,6 +81,21 @@ describe("parseHighlights", () => {
     expect(parseHighlights(null)).toEqual([]);
     expect(parseReleases([{ ...rel("v0.4.1"), body: "- um\n- dois" }])[0].highlights).toEqual(["um", "dois"]);
   });
+
+  it("pula seções ignoradas (⚠️) e continua lendo Novidades", () => {
+    const body = "## ⚠️ Instale esta versão manualmente\n\nInstale a nova versão manualmente.\n\n## Novidades\n\n- **Voz** — ditando\n- **Temas** — visual\n- **Dados** — mais seguros\n\n## Instalação\n\n- baixe";
+    expect(parseHighlights(body)).toEqual(["**Voz** — ditando", "**Temas** — visual", "**Dados** — mais seguros"]);
+  });
+
+  it("### subtítulo em seção ignorada não reativa leitura", () => {
+    const body = "## ⚠️ Aviso\n\n### Como instalar\n\n- Passo 1\n\n## Novidades\n\n- **Nova feature**";
+    expect(parseHighlights(body)).toEqual(["**Nova feature**"]);
+  });
+
+  it("duas seções ignoradas seguidas: Aviso depois Instalação", () => {
+    const body = "## ⚠️ Aviso\n\n- não entra\n\n## Instalação\n\n- baixe o exe\n\n## Novidades\n\n- **item real**";
+    expect(parseHighlights(body)).toEqual(["**item real**"]);
+  });
 });
 
 describe("platform", () => {

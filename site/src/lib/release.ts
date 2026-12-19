@@ -51,21 +51,38 @@ export function pickInstaller(assets: RawAsset[]): RawAsset | undefined {
 /** Seções das notas que não são "o que mudou": instalação, requisitos, assinatura/hash. */
 const SKIP_SECTION = /instala|requisit|assinad|sha-?256|⚠/i;
 
-/** Lê os itens de lista das notas, parando na primeira seção que não é de mudanças. */
+/** Lê os itens de lista das notas, pulando seções ignoradas e parando quando não há mais itens. */
 export function parseHighlights(body: string | null | undefined, max = 5): string[] {
   if (!body) return [];
   const items: string[] = [];
   let current: string | null = null;
+  let skipSection = false;
+  let skipLevel = 0; // nível de heading da seção ignorada
   const flush = () => {
     if (current) items.push(clean(current));
     current = null;
   };
   for (const line of body.split(/\r?\n/)) {
-    if (/^#{1,6}\s/.test(line)) {
+    const headingMatch = /^(#{1,6})\s/.exec(line);
+    if (headingMatch) {
       flush();
-      if (SKIP_SECTION.test(line)) break;
+      const level = headingMatch[1].length;
+      if (skipSection && level <= skipLevel) {
+        // fim da seção ignorada: encontrou heading de mesmo ou maior nível
+        skipSection = false;
+        // testa se esse novo heading também deve ser ignorado
+        if (SKIP_SECTION.test(line)) {
+          skipSection = true;
+          skipLevel = level;
+        }
+      } else if (!skipSection && SKIP_SECTION.test(line)) {
+        // nova seção a ignorar
+        skipSection = true;
+        skipLevel = level;
+      }
       continue;
     }
+    if (skipSection) continue; // pula linhas dentro de seções ignoradas
     const bullet = line.match(/^\s*[-*]\s+(.*)$/);
     if (bullet) {
       flush();

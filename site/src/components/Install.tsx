@@ -21,6 +21,10 @@ export function Install() {
         <div className="card pad-lg">
           <h3>{t.warnTitle}</h3>
           <p className="muted small mt-sm">{t.warnText}</p>
+          <details className="cert-details mt-sm">
+            <summary className="small">{t.certSummary}</summary>
+            <p className="muted small mt-sm">{t.certDetails}</p>
+          </details>
           <div className="smartscreen" aria-hidden="true">
             <p className="smart-title">{t.smartTitle}</p>
             <p className="small">{t.smartText}</p>
