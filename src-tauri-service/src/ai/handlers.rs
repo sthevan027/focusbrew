@@ -269,14 +269,10 @@ pub async fn get_ai_report(
                 }
 
                 // Subtract waiting time within the range
-                let waiting_ms = match storage.calculate_ai_waiting_ms(&session.session_id) {
-                    Ok(w) => {
-                        // Waiting time should be clamped to [from, to]
-                        // For now, we include all of it (future refinement would clip by time range)
-                        w
-                    }
-                    Err(_) => 0,
-                };
+                let waiting_ms = storage.calculate_ai_waiting_ms(&session.session_id)
+                    .unwrap_or_default();
+                // Waiting time should be clamped to [from, to]
+                // For now, we include all of it (future refinement would clip by time range)
 
                 let adjusted_time = session_time_ms.saturating_sub(waiting_ms);
                 (adjusted_time, waiting_ms)
