@@ -51,11 +51,12 @@ export function pickInstaller(assets: RawAsset[]): RawAsset | undefined {
 /** Seções das notas que não são "o que mudou": instalação, requisitos, assinatura/hash. */
 const SKIP_SECTION = /instala|requisit|assinad|sha-?256|⚠/i;
 
-/** Lê os itens de lista das notas, parando na primeira seção que não é de mudanças. */
+/** Lê os itens de lista das notas, pulando seções ignoradas e parando quando não há mais itens. */
 export function parseHighlights(body: string | null | undefined, max = 5): string[] {
   if (!body) return [];
   const items: string[] = [];
   let current: string | null = null;
+  let skipSection = false;
   const flush = () => {
     if (current) items.push(clean(current));
     current = null;
@@ -63,9 +64,10 @@ export function parseHighlights(body: string | null | undefined, max = 5): strin
   for (const line of body.split(/\r?\n/)) {
     if (/^#{1,6}\s/.test(line)) {
       flush();
-      if (SKIP_SECTION.test(line)) break;
+      skipSection = SKIP_SECTION.test(line);
       continue;
     }
+    if (skipSection) continue; // pula linhas dentro de seções ignoradas
     const bullet = line.match(/^\s*[-*]\s+(.*)$/);
     if (bullet) {
       flush();

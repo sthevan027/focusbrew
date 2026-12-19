@@ -81,6 +81,11 @@ describe("parseHighlights", () => {
     expect(parseHighlights(null)).toEqual([]);
     expect(parseReleases([{ ...rel("v0.4.1"), body: "- um\n- dois" }])[0].highlights).toEqual(["um", "dois"]);
   });
+
+  it("pula seções ignoradas (⚠️) e continua lendo Novidades", () => {
+    const body = "## ⚠️ Instale esta versão manualmente\n\nInstale a nova versão manualmente.\n\n## Novidades\n\n- **Voz** — ditando\n- **Temas** — visual\n- **Dados** — mais seguros\n\n## Instalação\n\n- baixe";
+    expect(parseHighlights(body)).toEqual(["**Voz** — ditando", "**Temas** — visual", "**Dados** — mais seguros"]);
+  });
 });
 
 describe("platform", () => {
