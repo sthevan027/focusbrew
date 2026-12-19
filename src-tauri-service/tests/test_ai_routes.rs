@@ -251,6 +251,14 @@ async fn s06_new_prompt_reopens_the_session() {
     assert!(s["ended_at"].is_null());
 }
 
+#[tokio::test]
+async fn s07_silent_session_leaves_after_24_hours() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.pass(25 * 60);
+    assert!(t.session("a").await.is_none());
+}
+
 // ---------- 2. Tempo ----------
 
 #[tokio::test]

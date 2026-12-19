@@ -100,8 +100,8 @@ pub async fn get_ai_state(
         let calculated_state = service.calculate_session_state(&session.session_id).await
             .unwrap_or(session.state.clone());
 
-        // Skip sessions in "stopped" state for more than 24 hours
-        if calculated_state == "stopped" || calculated_state == "done" {
+        // Sessions that ended or went silent more than 24 hours ago leave the list
+        if matches!(calculated_state.as_str(), "stopped" | "done" | "no_signal") {
             if let Ok(last_event) = chrono::DateTime::parse_from_rfc3339(&session.last_event_at) {
                 let last_event_utc = last_event.with_timezone(&Utc);
                 let now = Utc::now();
