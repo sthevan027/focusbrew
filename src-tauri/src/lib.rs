@@ -1,4 +1,5 @@
 mod activity_tracking;
+mod ai_integration;
 mod alerts;
 mod autostart;
 mod capture;
@@ -387,8 +388,15 @@ pub fn run() {
         .manage(Shared(Mutex::new(AppState::load())))
         .manage(notes::NotesShared(Mutex::new(notes::load())))
         .manage(commands::DroppedPaths::default())
+        .manage(ai_integration::AiShared::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
+            ai_integration::commands::get_ai_overview,
+            ai_integration::commands::get_ai_report,
+            ai_integration::commands::ai_integration_status,
+            ai_integration::commands::ai_preview_connect,
+            ai_integration::commands::ai_connect,
+            ai_integration::commands::ai_disconnect,
             commands::get_activity_report,
             commands::get_activity_config,
             commands::update_activity_config,
@@ -517,6 +525,7 @@ pub fn run() {
             spawn_tick_loop(handle.clone());
             widget::spawn_hover_loop(handle.clone());
             spawn_github_refresh_loop(handle.clone());
+            ai_integration::spawn_monitor(handle.clone());
             spawn_google_sync_loop(handle);
             // Nothing is being edited yet: free the images no note uses.
             {

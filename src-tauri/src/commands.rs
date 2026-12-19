@@ -690,7 +690,7 @@ pub fn set_note_overlay_open(open: bool) {
 
 // ---- Activity Tracking: reads and settings come from the tracker service on 127.0.0.1 ----
 
-const ACTIVITY_PORT: u16 = 8765;
+pub(crate) const ACTIVITY_PORT: u16 = 8765;
 
 #[derive(serde::Serialize)]
 pub struct ActivityReportDto {
@@ -702,6 +702,22 @@ fn parse_instant(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
     chrono::DateTime::parse_from_rfc3339(raw)
         .map(|d| d.with_timezone(&chrono::Utc))
         .map_err(|_| format!("invalid date: {raw}"))
+}
+
+/// Missing bounds default to today (local) through tomorrow.
+pub(crate) fn report_period(
+    from: Option<String>,
+    to: Option<String>,
+) -> Result<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>), String> {
+    let from = match from {
+        Some(raw) => parse_instant(&raw)?,
+        None => activity_tracking::local_midnight(chrono::Local::now().date_naive()),
+    };
+    let to = match to {
+        Some(raw) => parse_instant(&raw)?,
+        None => chrono::Utc::now() + chrono::Duration::days(1),
+    };
+    Ok((from, to))
 }
 
 /// Every call to the service goes through here: with Activity Tracking off
@@ -727,14 +743,7 @@ pub async fn get_activity_report(
 ) -> Result<ActivityReportDto, String> {
     activity_enabled(&shared)?;
     let client = ActivityClient::new(ACTIVITY_PORT);
-    let from = match from {
-        Some(raw) => parse_instant(&raw)?,
-        None => activity_tracking::local_midnight(chrono::Local::now().date_naive()),
-    };
-    let to = match to {
-        Some(raw) => parse_instant(&raw)?,
-        None => chrono::Utc::now() + chrono::Duration::days(1),
-    };
+    let (from, to) = report_period(from, to)?;
     let res = client.get_activities(from, to).await?;
     Ok(ActivityReportDto { apps: res.data, idle_seconds: res.idle_seconds })
 }
