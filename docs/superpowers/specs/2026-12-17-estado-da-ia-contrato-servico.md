@@ -180,11 +180,14 @@ Em `AskUserQuestion`, `ExitPlanMode` e nos cartões do OpenBot o `PostToolUse` �
 
 Uma lista `background_tasks` com algum item sem `id` em texto vale como lista ausente: ninguém é fechado por ela. Lista vazia quer dizer que ninguém está vivo. `agent_id` que não é texto continua identificando um subagente, e `tool_calls` que não é lista é ignorado, sem recusar o evento.
 
-**Passagem do aviso:** o `Notification` não diz de qual chamada é o diálogo. Quando o pedido visível de uma permissão é fechado, por qualquer evento, o aviso passa para o pedido oculto mais antigo que já existia quando ele apareceu. Cada pergunta aberta consome um aviso; um aviso a mais mostra a permissão mais antiga ainda oculta.
+**Passagem do aviso:** o `Notification` não diz de qual chamada é o diálogo. Quando o pedido visível de uma permissão é fechado, por qualquer evento, o aviso passa para o pedido oculto mais antigo que já existia quando ele apareceu pela primeira vez. Quem recebe o aviso guarda a hora dele (`confirmed_at`), então a cadeia nunca alcança chamadas nascidas depois. Quando vários pedidos visíveis fecham juntos, o aviso mais antigo escolhe primeiro. Cada pergunta aberta consome um aviso; um aviso a mais mostra a permissão mais antiga ainda oculta.
 
 Limites, por falta de um sinal que diga qual chamada está na tela:
 
-- o aviso passado adiante pode cair num comando liberado sozinho que ainda está rodando; some quando ele termina;
+- o aviso passado adiante pode cair num comando liberado sozinho que ainda está rodando. Quando ele termina, o aviso pode ir para outro que também já existia no primeiro aviso, e só some quando não sobra nenhum;
+- quando vários pedidos visíveis fecham juntos, cada aviso passa para um oculto, então vários comandos podem aparecer de uma vez;
+- com pergunta aberta, um segundo `Notification` repetido é contado como o de uma permissão e pode mostrar um comando liberado sozinho;
+- a espera é contada de `created_at` a `cleaned_at`: um comando liberado sozinho que recebe o aviso entra inteiro como espera (menos o primeiro segundo) e sai do tempo da IA;
 - se o Claude não mandar o aviso da própria pergunta (pessoa digitando, por exemplo), o aviso seguinte é contado como o dela e a permissão que espera atrás não aparece. O mesmo vale para um cartão do OpenBot sem aviso próprio;
 - depois de o serviço reiniciar, não se sabe se a pergunta já consumiu o aviso dela: todo aviso conta como dela.
 

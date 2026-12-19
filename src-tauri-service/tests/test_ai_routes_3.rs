@@ -767,3 +767,82 @@ async fn z08_tool_calls_that_is_not_a_list_does_not_drop_the_event() {
         assert_eq!(t.state(&id).await, "working");
     }
 }
+
+#[tokio::test]
+async fn z09_a_passed_on_alert_never_reaches_newer_commands() {
+    let t = Api::new();
+    // (sessão, quem pediu o Write, como o Write fecha, subagentes vivos quando o Bash acaba)
+    let paths = [
+        ("resposta", None, "PostToolUse", write("s.txt")),
+        ("prompt", None, "UserPromptSubmit", json!({})),
+        ("stop", None, "Stop", alive(&["s1", "s2"])),
+        ("morto", Some("s0"), "Stop", alive(&["s1", "s2"])),
+    ];
+    for (id, agent, event, extra) in paths {
+        let first = match agent {
+            Some(agent) => sub(agent, write("s.txt")),
+            None => write("s.txt"),
+        };
+        t.hook("PermissionRequest", id, first).await;
+        t.hook("PermissionRequest", id, sub("s1", bash("sleep 600"))).await;
+        t.notify(id).await;
+        t.pass(1);
+        // Nasce depois do diálogo.
+        t.hook("PermissionRequest", id, sub("s2", tool("Read"))).await;
+        t.hook(event, id, extra).await;
+        assert_eq!(names(&t, id).await, ["Bash"], "{id}");
+        // O Bash que herdou o aviso acaba, respondido ou com o subagente morto.
+        if agent.is_some() {
+            t.hook("Stop", id, alive(&["s2"])).await;
+        } else {
+            t.hook("PostToolUse", id, sub("s1", bash("sleep 600"))).await;
+        }
+        assert!(names(&t, id).await.is_empty(), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn z10_two_alerts_closed_together_pass_on_to_two_commands() {
+    let t = Api::new();
+    t.hook("PermissionRequest", "a", write("s.txt")).await;
+    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.hook("PermissionRequest", "a", sub("s1", tool("Read"))).await;
+    t.hook("PermissionRequest", "a", sub("s2", tool("Grep"))).await;
+    t.notify("a").await;
+    t.notify("a").await;
+    t.pass(1);
+    t.hook("PermissionRequest", "a", sub("s3", tool("Glob"))).await;
+    assert_eq!(names(&t, "a").await, ["Write", "Bash"]);
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    assert_eq!(names(&t, "a").await, ["Read", "Grep"]);
+}
+
+#[tokio::test]
+async fn z11_a_newer_dialog_with_its_own_alert_is_not_lost() {
+    let t = Api::new();
+    // O aviso do diálogo novo cai num comando mais antigo e segue com ele até chegar.
+    t.hook("PermissionRequest", "a", write("s.txt")).await;
+    t.hook("PermissionRequest", "a", sub("s1", bash("sleep 600"))).await;
+    t.notify("a").await;
+    t.pass(1);
+    t.hook("PermissionRequest", "a", sub("s2", tool("Edit"))).await;
+    t.notify("a").await;
+    t.hook("PostToolUse", "a", write("s.txt")).await;
+    t.hook("PostToolUse", "a", sub("s1", bash("sleep 600"))).await;
+    assert_eq!(names(&t, "a").await, ["Edit"]);
+
+    // Dois avisos de horas diferentes fecham juntos: o mais antigo escolhe primeiro,
+    // para o mais novo alcançar o diálogo que nasceu entre os dois.
+    t.hook("PermissionRequest", "b", write("s.txt")).await;
+    t.hook("PermissionRequest", "b", sub("s1", bash("sleep 600"))).await;
+    t.hook("PermissionRequest", "b", sub("s2", tool("Read"))).await;
+    t.hook("PermissionRequest", "b", sub("s3", tool("Grep"))).await;
+    t.notify("b").await;
+    t.pass(1);
+    t.hook("PermissionRequest", "b", sub("s4", tool("Edit"))).await;
+    t.notify("b").await;
+    t.hook("PostToolUse", "b", write("s.txt")).await;
+    assert_eq!(names(&t, "b").await, ["Bash", "Read"]);
+    t.hook("Stop", "b", alive(&["s3", "s4"])).await;
+    assert_eq!(names(&t, "b").await, ["Grep", "Edit"]);
+}

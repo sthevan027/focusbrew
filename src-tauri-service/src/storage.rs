@@ -725,10 +725,15 @@ impl Storage {
 
     /// Mark a request as shown to the person
     pub fn confirm_ai_request(&self, request_id: &str) -> Result<(), String> {
+        self.confirm_ai_request_at(request_id, &fmt_ts(Utc::now()))
+    }
+
+    /// Same, with the time of the alert when it was passed on from another request
+    pub fn confirm_ai_request_at(&self, request_id: &str, shown_at: &str) -> Result<(), String> {
         self.db
             .execute(
                 "UPDATE ai_requests SET confirmed_at = ?1 WHERE request_id = ?2",
-                params![fmt_ts(Utc::now()), request_id],
+                params![shown_at, request_id],
             )
             .map_err(|e| format!("Failed to confirm request: {e}"))?;
         Ok(())

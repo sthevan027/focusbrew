@@ -119,7 +119,8 @@ fn close_request(
 /// Call after closing a request. The notification does not say which call has the dialog,
 /// and calls that Claude approves by itself are pending too, so the one shown may not be it.
 /// When it closes, the oldest hidden call that already existed when the alert appeared takes
-/// its place. The alert may then outlast the dialog, on a call that is only still running.
+/// its place and keeps that time, so the alert never reaches newer calls, however long the
+/// chain. It may still outlast the dialog, on calls that are only running.
 /// A question keeps its alert to itself.
 fn pass_alert_on(storage: &Storage, session_id: &str, closed: &AiRequest) -> Result<(), String> {
     let Some(shown_at) = closed.confirmed_at.as_ref().filter(|_| !needs_person(&closed.tool_name))
@@ -128,7 +129,7 @@ fn pass_alert_on(storage: &Storage, session_id: &str, closed: &AiRequest) -> Res
     };
     let pending = storage.get_pending_ai_requests(session_id)?;
     if let Some(next) = pending.iter().find(|r| r.confirmed_at.is_none() && r.created_at <= *shown_at) {
-        storage.confirm_ai_request(&next.request_id)?;
+        storage.confirm_ai_request_at(&next.request_id, shown_at)?;
     }
     Ok(())
 }
@@ -149,7 +150,9 @@ fn close_requests(
         hashes.remove(&request.request_id);
         agents.remove(&request.request_id);
     }
-    // Only after all of them are closed, so the alert goes to one that stays
+    // Only after all of them are closed, so the alert goes to one that stays. The oldest alert
+    // picks first: a newer one can also reach the calls born after the older one.
+    closed.sort_by(|a, b| a.confirmed_at.cmp(&b.confirmed_at));
     for request in &closed {
         pass_alert_on(storage, session_id, request)?;
     }
