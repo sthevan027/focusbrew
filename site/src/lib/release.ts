@@ -57,14 +57,26 @@ export function parseHighlights(body: string | null | undefined, max = 5): strin
   const items: string[] = [];
   let current: string | null = null;
   let skipSection = false;
+  let skipLevel = 0; // nível de heading da seção ignorada
   const flush = () => {
     if (current) items.push(clean(current));
     current = null;
   };
   for (const line of body.split(/\r?\n/)) {
-    if (/^#{1,6}\s/.test(line)) {
+    const headingMatch = /^(#{1,6})\s/.exec(line);
+    if (headingMatch) {
       flush();
-      skipSection = SKIP_SECTION.test(line);
+      const level = headingMatch[1].length;
+      if (skipSection && level <= skipLevel) {
+        // fim da seção ignorada: encontrou heading de mesmo ou maior nível
+        skipSection = false;
+      } else if (!skipSection) {
+        // nova seção: verifica se deve ignorar
+        if (SKIP_SECTION.test(line)) {
+          skipSection = true;
+          skipLevel = level;
+        }
+      }
       continue;
     }
     if (skipSection) continue; // pula linhas dentro de seções ignoradas

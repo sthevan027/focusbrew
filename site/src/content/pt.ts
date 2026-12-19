@@ -15,7 +15,7 @@ export const pt = {
   },
   problem: {
     title: "Pare de se perder entre abas, tarefas e PRs.",
-    subtitle: "Tudo o que você precisa acompanhar, em um só lugar.",
+    subtitle: "Suas tarefas, o tempo de cada uma e o seu GitHub no topo da tela.",
   },
   how: {
     title: "Como funciona",
@@ -143,7 +143,7 @@ export const pt = {
     ],
   },
   cta: {
-    title: "Comece agora. Sem custo, sem signup.",
+    title: "Comece agora. Sem custo, sem cadastro.",
   },
   footer: {
     made: "Feito por Sthevan · MIT",

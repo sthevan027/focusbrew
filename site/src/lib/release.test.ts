@@ -86,6 +86,11 @@ describe("parseHighlights", () => {
     const body = "## ⚠️ Instale esta versão manualmente\n\nInstale a nova versão manualmente.\n\n## Novidades\n\n- **Voz** — ditando\n- **Temas** — visual\n- **Dados** — mais seguros\n\n## Instalação\n\n- baixe";
     expect(parseHighlights(body)).toEqual(["**Voz** — ditando", "**Temas** — visual", "**Dados** — mais seguros"]);
   });
+
+  it("### subtítulo em seção ignorada não reativa leitura", () => {
+    const body = "## ⚠️ Aviso\n\n### Como instalar\n\n- Passo 1\n\n## Novidades\n\n- **Nova feature**";
+    expect(parseHighlights(body)).toEqual(["**Nova feature**"]);
+  });
 });
 
 describe("platform", () => {

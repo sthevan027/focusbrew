@@ -9,15 +9,19 @@ export function Features() {
       <h2>{pt.how.title}</h2>
       <p className="muted mt-sm">{pt.how.subtitle}</p>
 
-      {/* Featured resources grid (3 columns with larger images) */}
-      <div className="cards-featured">
+      {/* Featured resources: text + image side-by-side */}
+      <div className="featured-list">
         {featured.map((i) => {
           const c = pt.how.cards[i];
           return (
-            <article key={c.title} className="card card-featured">
-              <div className="shot-featured"><img src={c.img} alt={c.alt} loading="lazy" /></div>
-              <h3>{c.title}</h3>
-              <p className="muted small">{c.text}</p>
+            <article key={c.title} className="featured-item">
+              <div className="featured-content">
+                <h3>{c.title}</h3>
+                <p className="muted small">{c.text}</p>
+              </div>
+              <div className="featured-image">
+                <img src={c.img} alt={c.alt} loading="lazy" />
+              </div>
             </article>
           );
         })}
