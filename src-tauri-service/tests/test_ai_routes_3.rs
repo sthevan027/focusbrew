@@ -25,6 +25,7 @@ struct Api {
     router: axum::Router,
     path: String,
     hashes: Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
+    agents: focusbrew_tracker::ai::service::RequestAgents,
 }
 
 impl Drop for Api {
@@ -54,7 +55,8 @@ impl Api {
         let mut state = AppState::new(Storage::new(&path).unwrap(), Config::default());
         state.auth_keys = AuthKeys::new(Arc::new(store));
         let hashes = state.input_hashes.clone();
-        Api { router: build_router(state), path, hashes }
+        let agents = state.request_agents.clone();
+        Api { router: build_router(state), path, hashes, agents }
     }
 
     /// O serviço reiniciou: mesmo banco, memória vazia.
@@ -65,6 +67,7 @@ impl Api {
         let mut state = AppState::new(Storage::new(&self.path).unwrap(), Config::default());
         state.auth_keys = AuthKeys::new(Arc::new(store));
         self.hashes = state.input_hashes.clone();
+        self.agents = state.request_agents.clone();
         self.router = build_router(state);
     }
 
@@ -431,4 +434,175 @@ async fn y13_a_bad_batch_item_does_not_drop_the_others() {
     let calls = json!([{ "tool_input": { "command": "x" } }, "lixo", null, { "tool_name": 7 }, bash("ls")]);
     t.hook("PostToolBatch", "a", json!({ "tool_calls": calls })).await;
     assert!(pending(&t, "a").await.is_empty());
+}
+
+/// Subagentes (sessão real do Claude Code 2.1.345): só os eventos deles trazem `agent_id`,
+/// e o `Stop` do principal lista em `background_tasks` os que continuam vivos.
+fn sub(agent: &str, mut extra: Value) -> Value {
+    extra["agent_id"] = json!(agent);
+    extra
+}
+
+fn alive(agents: &[&str]) -> Value {
+    let tasks: Vec<Value> = agents
+        .iter()
+        .map(|id| json!({ "id": id, "type": "subagent", "status": "running", "description": "SEGREDO-BG" }))
+        .collect();
+    json!({ "background_tasks": tasks })
+}
+
+fn write(file: &str) -> Value {
+    json!({ "tool_name": "Write", "tool_input": { "file_path": file } })
+}
+
+fn batch(call: Value) -> Value {
+    json!({ "tool_calls": [call] })
+}
+
+#[tokio::test]
+async fn s01_stop_of_the_main_agent_keeps_the_dialog_of_a_subagent() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.ask("a", sub("s1", write("s1.txt"))).await;
+    t.hook("Stop", "a", alive(&["s1"])).await;
+    t.pass(1);
+    assert_eq!(pending(&t, "a").await, [("Write".to_string(), false)]);
+    assert_eq!(t.state("a").await, "waiting_you");
+
+    // Respondido: sai, e o turno automático do aviso de tarefa leva a sessão a "done".
+    t.hook("PostToolUse", "a", sub("s1", write("s1.txt"))).await;
+    assert!(pending(&t, "a").await.is_empty());
+    t.hook("PostToolBatch", "a", sub("s1", batch(write("s1.txt")))).await;
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("Stop", "a", alive(&[])).await;
+    assert_eq!(t.state("a").await, "done");
+}
+
+#[tokio::test]
+async fn s02_the_next_dialog_survives_the_automatic_prompt() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("Stop", "a", alive(&["s1", "s2"])).await;
+    t.ask("a", sub("s1", write("s1.txt"))).await;
+    t.ask("a", sub("s2", write("s2.txt"))).await;
+    t.pass(1);
+    assert_eq!(t.state("a").await, "waiting_you");
+
+    // O primeiro termina: o Claude abre um turno sozinho com o diálogo do segundo na tela.
+    t.hook("PostToolUse", "a", sub("s1", write("s1.txt"))).await;
+    t.hook("PostToolBatch", "a", sub("s1", batch(write("s1.txt")))).await;
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("Stop", "a", alive(&["s2"])).await;
+    assert_eq!(pending(&t, "a").await.len(), 1);
+    assert_eq!(t.state("a").await, "waiting_you");
+
+    // Negado no diálogo: só chega o lote.
+    t.hook("PostToolBatch", "a", sub("s2", batch(write("s2.txt")))).await;
+    assert!(pending(&t, "a").await.is_empty());
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("Stop", "a", alive(&[])).await;
+    assert_eq!(t.state("a").await, "done");
+}
+
+#[tokio::test]
+async fn s03_a_subagent_that_dies_without_answering_does_not_stay() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("Stop", "a", alive(&["s1"])).await;
+    t.ask("a", sub("s1", write("s1.txt"))).await;
+    t.pass(1);
+    assert_eq!(t.state("a").await, "waiting_you");
+
+    // Parado pela pessoa: nem SubagentStop nem lote, só o turno automático.
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("Stop", "a", alive(&[])).await;
+    assert!(pending(&t, "a").await.is_empty());
+    assert_eq!(t.state("a").await, "done");
+}
+
+#[tokio::test]
+async fn s04_end_of_session_and_interrupt_close_every_request() {
+    let t = Api::new();
+    for end in ["SessionEnd", "Interrupt"] {
+        t.ask(end, sub("s1", write("s1.txt"))).await;
+        t.ask(end, bash("ls")).await;
+        t.hook(end, end, json!({})).await;
+        assert!(pending(&t, end).await.is_empty(), "{end}");
+    }
+
+    // Erro da API no principal: os pedidos dele saem, o do subagente fica.
+    t.ask("f", sub("s1", write("s1.txt"))).await;
+    t.ask("f", bash("ls")).await;
+    t.hook("StopFailure", "f", json!({})).await;
+    t.pass(1);
+    assert_eq!(pending(&t, "f").await, [("Write".to_string(), false)]);
+    assert_eq!(t.state("f").await, "waiting_you");
+    // Um formato inesperado da lista não derruba o evento: vale como lista ausente.
+    t.hook("Stop", "f", json!({ "background_tasks": "x" })).await;
+    assert_eq!(pending(&t, "f").await.len(), 1);
+    t.hook("Stop", "f", alive(&[])).await;
+    assert!(pending(&t, "f").await.is_empty());
+}
+
+#[tokio::test]
+async fn s05_each_agent_only_answers_its_own_request() {
+    let t = Api::new();
+    // A mesma chamada no principal, liberada sozinha, não leva o diálogo do subagente.
+    t.ask("a", sub("s1", bash("ls"))).await;
+    t.hook("PostToolUse", "a", bash("ls")).await;
+    t.hook("PostToolBatch", "a", batch(bash("ls"))).await;
+    t.hook("PostToolUse", "a", sub("s2", bash("ls"))).await;
+    assert_eq!(pending(&t, "a").await.len(), 1);
+    t.hook("PostToolUse", "a", sub("s1", bash("ls"))).await;
+    assert!(pending(&t, "a").await.is_empty());
+
+    // E o subagente não leva o do principal, nem pergunta nem permissão.
+    let question = tool("AskUserQuestion");
+    t.hook("PermissionRequest", "b", question.clone()).await;
+    t.hook("PostToolUse", "b", sub("s1", question)).await;
+    assert_eq!(pending(&t, "b").await.len(), 1);
+    t.ask("c", bash("ls")).await;
+    t.hook("PostToolUse", "c", sub("s1", bash("ls"))).await;
+    assert_eq!(pending(&t, "c").await.len(), 1);
+}
+
+#[tokio::test]
+async fn s06_after_a_restart_a_subagent_still_closes_its_request() {
+    let mut t = Api::new();
+    t.ask("a", sub("s1", write("s1.txt"))).await;
+    t.ask("b", sub("s1", tool("mcp__openbot__ask_ui"))).await;
+    t.restart();
+    t.hook("PostToolUse", "a", sub("s1", write("s1.txt"))).await;
+    t.hook("PostToolUse", "b", sub("s1", tool("mcp__openbot__ask_ui"))).await;
+    assert!(pending(&t, "a").await.is_empty());
+    assert!(pending(&t, "b").await.is_empty());
+}
+
+#[tokio::test]
+async fn s07_nothing_from_the_background_task_list_is_kept() {
+    let t = Api::new();
+    t.ask("a", sub("s1", write("s1.txt"))).await;
+    t.hook("Stop", "a", alive(&["s1"])).await;
+    for (table, col) in t.columns() {
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE CAST({col} AS TEXT) LIKE '%SEGREDO%'");
+        assert_eq!(t.count(&sql), 0, "{table}.{col}");
+    }
+}
+
+#[tokio::test]
+async fn s08_who_asked_leaves_memory_with_the_request() {
+    let t = Api::new();
+    let ends = [
+        ("PostToolUse", sub("s1", bash("ls"))),
+        ("PostToolBatch", sub("s1", batch(bash("ls")))),
+        ("Stop", alive(&[])),
+        ("SessionEnd", json!({})),
+    ];
+    for (end, extra) in ends {
+        t.hook("PermissionRequest", "a", sub("s1", bash("ls"))).await;
+        assert_eq!(t.agents.lock().await.len(), 1);
+        t.hook(end, "a", extra).await;
+        assert!(t.agents.lock().await.is_empty(), "sobrou depois de {end}");
+        assert!(t.hashes.lock().await.is_empty(), "sobrou hash depois de {end}");
+    }
 }

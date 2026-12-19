@@ -61,7 +61,8 @@
   "permission_suggestions": "object[] (sugestões em PermissionRequest)",
   "last_assistant_message": "string (apenas em Stop, não gravado)",
   "stop_hook_active": "boolean",
-  "background_tasks": "object",
+  "background_tasks": "object[] (em Stop: tarefas em segundo plano ainda vivas; só o id é lido, não gravado)",
+  "agent_id": "string (só nos eventos de um subagente; guardado só em memória)",
   "session_crons": "object",
   "effort": "string",
   "model": "string",
@@ -88,8 +89,8 @@ Todos os eventos recebem resposta vazia NA HORA, sem atrasos. A folga de 1 s val
 - **PermissionRequest:** cria pedido com ID gerado pelo serviço e registra a ferramenta. O pedido só aparece (e o estado vira `"waiting_you"`, depois de 1 s) quando há diálogo na tela: na hora para `AskUserQuestion`, `ExitPlanMode` e os cartões do OpenBot (lista abaixo); para as demais, quando chega o `Notification` `permission_prompt` (cerca de 6 s). O Claude envia `PermissionRequest` também para chamadas que o app anfitrião libera sozinho
 - **PostToolBatch:** limpa os pedidos das chamadas do lote (cobre a negação com instrução)
 - **Interrupt:** a pessoa apertou Esc ou negou no diálogo; estado vira `"stopped"` e os pedidos são limpos
-- **Stop:** estado vira `"done"`, marca fim
-- **StopFailure:** estado vira `"error"`, marca fim
+- **Stop:** estado vira `"done"`, marca fim. Limpa os pedidos do agente principal; ver "Subagentes"
+- **StopFailure:** estado vira `"error"`, marca fim. Mesma regra de limpeza do `Stop`
 - **SessionEnd:** estado vira `"stopped"` (parada final), limpa pedidos pendentes
 - **Notification:** `permission_prompt` torna visível o pedido mais antigo ainda oculto; os outros tipos são só registrados
 
@@ -162,13 +163,22 @@ Gravar apenas:
 Um `PermissionRequest` é limpo quando:
 1. `PostToolUse` correspondente chega (hash de `tool_name` + `tool_input` em memória)
 2. `PostToolUseFailure` correspondente chega
-3. Novo `UserPromptSubmit` na mesma sessão
-4. `Stop` ou `StopFailure`
+3. Novo `UserPromptSubmit` na mesma sessão (só pedidos do agente principal)
+4. `Stop` ou `StopFailure` (pedidos do agente principal e de subagentes que saíram de `background_tasks`)
 5. `SessionEnd`
 6. `Interrupt`
 7. `PostToolBatch` que traz a chamada
 
 Em `AskUserQuestion`, `ExitPlanMode` e nos cartões do OpenBot o `PostToolUse` é casado só pelo nome, porque a resposta pode mudar o `tool_input`.
+
+**Subagentes:** um subagente em segundo plano continua depois do `Stop` do principal, com o diálogo na tela. O serviço distingue quem pediu pelo `agent_id`:
+
+- cada agente só fecha, por `PostToolUse`, `PostToolUseFailure` e `PostToolBatch`, os próprios pedidos;
+- `UserPromptSubmit` não fecha pedido de subagente: o Claude envia esse evento sozinho quando um subagente termina, mesmo com o diálogo de outro aberto;
+- `Stop` e `StopFailure` fecham o pedido de subagente só quando o `id` dele já não está em `background_tasks`. É o que cobre o subagente parado sem resposta, que não envia `SubagentStop`. Sem a lista no evento, o pedido fica;
+- `SessionEnd` e `Interrupt` fecham tudo.
+
+Depois de o serviço reiniciar, a origem se perde: um pedido de subagente aberto antes é tratado como do agente principal no `Stop` e no `UserPromptSubmit`.
 
 **Cartões do OpenBot:** param o agente até a pessoa responder. Valem na hora e saem com `question: true`. Lista exata, todos conferidos na descrição da ferramenta:
 

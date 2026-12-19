@@ -56,13 +56,20 @@ fn ensure_span(storage: &Storage, session_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Who asked for each request: `None` is the main agent, `Some` is a subagent. A request that
+/// is not here was asked before the service restarted. In memory only.
+pub type RequestAgents = Arc<Mutex<HashMap<String, Option<String>>>>;
+
 /// Close the pending request that this finished tool call answers: the oldest one with the
 /// same input. With `or_unknown_input`, when none has it, the oldest one of this tool whose input
-/// is not in memory: it was asked before the service restarted.
+/// is not in memory: it was asked before the service restarted. An agent only answers its own
+/// requests and the ones from before a restart.
 fn close_request(
     storage: &Storage,
     hashes: &mut HashMap<String, String>,
+    agents: &mut HashMap<String, Option<String>>,
     session_id: &str,
+    agent: Option<&str>,
     tool: &str,
     input: Option<&serde_json::Value>,
     or_unknown_input: bool,
@@ -70,18 +77,32 @@ fn close_request(
     let input_hash = input.map(|v| hash_request(&v.to_string()));
     let pending = storage.get_pending_ai_requests(session_id)?;
     let same_tool = || pending.iter().filter(|r| r.tool_name == tool);
+    let owner = |id: &str| agents.get(id).map(Option::as_deref);
+    let mine = |id: &str| owner(id) == Some(agent);
+    let unknown = |id: &str| owner(id).is_none();
     let found = if needs_person(tool) {
-        same_tool().next()
+        same_tool()
+            .find(|r| mine(&r.request_id))
+            .or_else(|| same_tool().find(|r| unknown(&r.request_id)))
     } else {
         same_tool()
-            .find(|r| input_hash.is_some() && hashes.get(&r.request_id) == input_hash.as_ref())
+            .find(|r| {
+                mine(&r.request_id)
+                    && input_hash.is_some()
+                    && hashes.get(&r.request_id) == input_hash.as_ref()
+            })
             .or_else(|| {
-                same_tool().find(|r| or_unknown_input && !hashes.contains_key(&r.request_id))
+                same_tool().find(|r| {
+                    or_unknown_input
+                        && !hashes.contains_key(&r.request_id)
+                        && (mine(&r.request_id) || unknown(&r.request_id))
+                })
             })
     };
     if let Some(request) = found {
         storage.clean_ai_request(&request.request_id)?;
         hashes.remove(&request.request_id);
+        agents.remove(&request.request_id);
 
         // The notification does not say which call has the dialog, and calls that Claude
         // approves by itself are pending too, so the one shown may not be it. When it
@@ -101,15 +122,23 @@ fn close_request(
     Ok(())
 }
 
-fn close_all_requests(
+/// Close the pending requests of the session that `closes` picks by who asked. It gets `None`
+/// for the main agent and for requests from before a restart.
+fn close_requests(
     storage: &Storage,
     hashes: &mut HashMap<String, String>,
+    agents: &mut HashMap<String, Option<String>>,
     session_id: &str,
+    closes: impl Fn(Option<&str>) -> bool,
 ) -> Result<(), String> {
     for request in storage.get_pending_ai_requests(session_id)? {
-        hashes.remove(&request.request_id);
+        if closes(agents.get(&request.request_id).and_then(Option::as_deref)) {
+            storage.clean_ai_request(&request.request_id)?;
+            hashes.remove(&request.request_id);
+            agents.remove(&request.request_id);
+        }
     }
-    storage.clean_all_ai_requests(session_id)
+    Ok(())
 }
 
 fn close_open_span(storage: &Storage, session_id: &str) {
@@ -123,6 +152,7 @@ fn close_open_span(storage: &Storage, session_id: &str) {
 pub struct AiService {
     storage: Arc<Mutex<Storage>>,
     input_hashes: Arc<Mutex<HashMap<String, String>>>,
+    request_agents: RequestAgents,
 }
 
 impl AiService {
@@ -130,7 +160,14 @@ impl AiService {
         AiService {
             storage,
             input_hashes,
+            request_agents: RequestAgents::default(),
         }
+    }
+
+    /// Share who asked for each request between hook calls
+    pub fn with_request_agents(mut self, request_agents: RequestAgents) -> Self {
+        self.request_agents = request_agents;
+        self
     }
 
     /// Process incoming hook event
@@ -143,8 +180,11 @@ impl AiService {
         let event_name = payload.hook_event_name.as_str();
         let tool_name = payload.tool_name.as_deref();
 
-        // Lock order: hashes, then storage. Nothing below awaits.
+        let agent = payload.agent_id.as_deref();
+
+        // Lock order: hashes, agents, then storage. Nothing below awaits.
         let mut hashes = self.input_hashes.lock().await;
+        let mut agents = self.request_agents.lock().await;
         let storage = self.storage.lock().await;
         let event_id = generate_uuid();
         let now = Utc::now();
@@ -169,7 +209,9 @@ impl AiService {
 
                 // Privacy: the prompt is never recorded
                 storage.create_ai_event(&event_id, session_id, event_name, None, None)?;
-                close_all_requests(&storage, &mut hashes, session_id)?;
+                // The dialog of a background subagent stays: Claude also sends this by itself
+                // when one of them ends, with another still waiting
+                close_requests(&storage, &mut hashes, &mut agents, session_id, |owner| owner.is_none())?;
             }
 
             "PostToolUse" => {
@@ -179,7 +221,8 @@ impl AiService {
                 if let Some(tool) = tool_name {
                     storage.upsert_ai_session(session_id, cwd, "working")?;
                     let input = payload.tool_input.as_ref();
-                    close_request(&storage, &mut hashes, session_id, called_tool(tool, input), input, true)?;
+                    let tool = called_tool(tool, input);
+                    close_request(&storage, &mut hashes, &mut agents, session_id, agent, tool, input, true)?;
                 }
             }
 
@@ -190,7 +233,8 @@ impl AiService {
 
                 if let Some(tool) = tool_name {
                     let input = payload.tool_input.as_ref();
-                    close_request(&storage, &mut hashes, session_id, called_tool(tool, input), input, true)?;
+                    let tool = called_tool(tool, input);
+                    close_request(&storage, &mut hashes, &mut agents, session_id, agent, tool, input, true)?;
                 }
             }
 
@@ -201,7 +245,7 @@ impl AiService {
                     let input = call.tool_input.as_ref();
                     let tool = called_tool(&call.tool_name, input);
                     // The batch repeats calls already closed above, so only an exact match
-                    close_request(&storage, &mut hashes, session_id, tool, input, false)?;
+                    close_request(&storage, &mut hashes, &mut agents, session_id, agent, tool, input, false)?;
                 }
             }
 
@@ -218,6 +262,7 @@ impl AiService {
                 }
 
                 storage.create_ai_request(&request_id, session_id, tool_name)?;
+                agents.insert(request_id.clone(), agent.map(String::from));
                 // Claude also sends this for calls the host approves by itself, so only tools
                 // that always wait for the person count right away. The others wait for the
                 // permission_prompt notification.
@@ -251,7 +296,15 @@ impl AiService {
                 storage.update_ai_session_state(session_id, state, Some(now))?;
                 close_open_span(&storage, session_id);
                 storage.create_ai_event(&event_id, session_id, event_name, None, None)?;
-                close_all_requests(&storage, &mut hashes, session_id)?;
+                // Background subagents outlive the turn of the main agent. Their dialogs stay
+                // until Stop no longer lists them: a stopped one sends no other signal.
+                let ends_session = matches!(event_name, "SessionEnd" | "Interrupt");
+                close_requests(&storage, &mut hashes, &mut agents, session_id, |owner| match owner {
+                    Some(id) if !ends_session => {
+                        payload.background_tasks.as_ref().is_some_and(|alive| !alive.iter().any(|a| a == id))
+                    }
+                    _ => true,
+                })?;
             }
 
             _ => {
@@ -363,6 +416,8 @@ mod tests {
             tool_input: None,
             notification_type: None,
             tool_calls: None,
+            agent_id: None,
+            background_tasks: None,
         };
 
         let result = service.process_hook_event(&payload).await;

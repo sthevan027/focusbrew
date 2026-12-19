@@ -52,7 +52,8 @@ pub async fn post_ai_hook(
     }
 
     // 6. Process event (non-blocking, handle errors gracefully)
-    let service = AiService::new(state.storage.clone(), state.input_hashes.clone());
+    let service = AiService::new(state.storage.clone(), state.input_hashes.clone())
+        .with_request_agents(state.request_agents.clone());
 
     if service.process_hook_event(&payload).await.is_err() {
         // Log error but don't fail the request (don't block Claude)

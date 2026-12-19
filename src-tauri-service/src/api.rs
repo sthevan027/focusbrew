@@ -23,6 +23,7 @@ pub struct AppState {
     pub auth_keys: AuthKeys,
     pub started: Instant,
     pub input_hashes: Arc<Mutex<HashMap<String, String>>>,
+    pub request_agents: crate::ai::service::RequestAgents,
 }
 
 impl AppState {
@@ -36,6 +37,7 @@ impl AppState {
             auth_keys,
             started: Instant::now(),
             input_hashes: Arc::new(Mutex::new(HashMap::new())),
+            request_agents: Default::default(),
         }
     }
 }

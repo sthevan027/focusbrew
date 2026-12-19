@@ -21,6 +21,8 @@ async fn test_process_user_prompt_submit_creates_session() {
         tool_input: None,
         notification_type: None,
         tool_calls: None,
+        agent_id: None,
+        background_tasks: None,
     };
 
     let result = service.process_hook_event(&payload).await;
@@ -53,6 +55,8 @@ async fn test_permission_request_creates_pending_request() {
         tool_input: None,
         notification_type: None,
         tool_calls: None,
+        agent_id: None,
+        background_tasks: None,
     };
 
     service.process_hook_event(&init_payload).await.unwrap();
@@ -66,6 +70,8 @@ async fn test_permission_request_creates_pending_request() {
         tool_input: Some(serde_json::json!({"command": "SECRET_COMMAND"})),
         notification_type: None,
         tool_calls: None,
+        agent_id: None,
+        background_tasks: None,
     };
 
     let result = service.process_hook_event(&perm_payload).await;
@@ -98,6 +104,8 @@ async fn test_stop_event_ends_session_with_done_state() {
         tool_input: None,
         notification_type: None,
         tool_calls: None,
+        agent_id: None,
+        background_tasks: None,
     };
 
     service.process_hook_event(&init_payload).await.unwrap();
@@ -111,6 +119,8 @@ async fn test_stop_event_ends_session_with_done_state() {
         tool_input: None,
         notification_type: None,
         tool_calls: None,
+        agent_id: None,
+        background_tasks: None,
     };
 
     let result = service.process_hook_event(&stop_payload).await;
@@ -144,6 +154,8 @@ async fn test_multiple_sessions_simultaneously() {
             tool_input: None,
             notification_type: None,
             tool_calls: None,
+            agent_id: None,
+            background_tasks: None,
         };
 
         service.process_hook_event(&payload).await.unwrap();
@@ -175,6 +187,8 @@ async fn test_clean_pending_request_on_post_tool_use() {
         tool_input: None,
         notification_type: None,
         tool_calls: None,
+        agent_id: None,
+        background_tasks: None,
     };
 
     service.process_hook_event(&init_payload).await.unwrap();
@@ -188,6 +202,8 @@ async fn test_clean_pending_request_on_post_tool_use() {
         tool_input: Some(serde_json::json!({"command": "ls"})),
         notification_type: None,
         tool_calls: None,
+        agent_id: None,
+        background_tasks: None,
     };
 
     service.process_hook_event(&perm_payload).await.unwrap();
@@ -207,6 +223,8 @@ async fn test_clean_pending_request_on_post_tool_use() {
         tool_input: Some(serde_json::json!({"command": "ls"})),
         notification_type: None,
         tool_calls: None,
+        agent_id: None,
+        background_tasks: None,
     };
 
     service.process_hook_event(&use_payload).await.unwrap();

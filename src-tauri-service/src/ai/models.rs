@@ -162,6 +162,24 @@ pub struct HookPayload {
     /// Only in PostToolBatch
     #[serde(default, deserialize_with = "readable_calls")]
     pub tool_calls: Option<Vec<ToolCall>>,
+    /// Only in the events of a subagent
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    /// Only in Stop and SubagentStop: ids of the background tasks still alive. Nothing else
+    /// of each task is read.
+    #[serde(default, deserialize_with = "task_ids")]
+    pub background_tasks: Option<Vec<String>>,
+}
+
+/// An unexpected shape counts as no list: it must not drop the event
+fn task_ids<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_array().map(|tasks| {
+        tasks.iter().filter_map(|task| task.get("id")?.as_str().map(String::from)).collect()
+    }))
 }
 
 /// One unreadable item must not drop the whole batch
