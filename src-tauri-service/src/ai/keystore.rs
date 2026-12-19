@@ -47,6 +47,12 @@ impl InMemoryKeyStore {
     }
 }
 
+impl Default for InMemoryKeyStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl KeyStore for InMemoryKeyStore {
     fn get_key(&self, name: &str) -> Result<String, String> {
         self.keys

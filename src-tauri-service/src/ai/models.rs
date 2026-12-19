@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -24,7 +24,7 @@ impl AiState {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "working" => Some(AiState::Working),
             "waiting_you" => Some(AiState::WaitingYou),
@@ -34,6 +34,14 @@ impl AiState {
             "no_signal" => Some(AiState::NoSignal),
             _ => None,
         }
+    }
+}
+
+impl FromStr for AiState {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| format!("Unknown AiState: {}", s))
     }
 }
 
@@ -64,7 +72,7 @@ impl HookEventName {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "UserPromptSubmit" => Some(HookEventName::UserPromptSubmit),
             "PostToolUse" => Some(HookEventName::PostToolUse),
@@ -76,6 +84,14 @@ impl HookEventName {
             "Notification" => Some(HookEventName::Notification),
             _ => None,
         }
+    }
+}
+
+impl FromStr for HookEventName {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| format!("Unknown HookEventName: {}", s))
     }
 }
 

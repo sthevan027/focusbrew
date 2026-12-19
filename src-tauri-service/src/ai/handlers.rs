@@ -1,15 +1,14 @@
 use axum::{
     extract::{Query, State},
+    body::Bytes,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
 use chrono::Utc;
 use serde::Deserialize;
-use std::sync::Arc;
 
 use crate::api::AppState;
-use super::auth::{validate_bearer_token, KeyScope, ensure_app_key_exists};
 use super::models::*;
 
 #[derive(Debug, Deserialize)]
@@ -19,17 +18,23 @@ pub struct ReportQuery {
 }
 
 pub async fn post_ai_hook(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: String,
+    State(_state): State<AppState>,
+    _headers: HeaderMap,
+    body: Bytes,
 ) -> impl IntoResponse {
     // Check body size (1 MB = 1_048_576 bytes)
     if body.len() > 1_048_576 {
         return (StatusCode::PAYLOAD_TOO_LARGE, "").into_response();
     }
 
+    // Convert to string
+    let body_str = match std::str::from_utf8(&body) {
+        Ok(s) => s,
+        Err(_) => return (StatusCode::BAD_REQUEST, "").into_response(),
+    };
+
     // Parse JSON
-    let payload: HookPayload = match serde_json::from_str(&body) {
+    let payload: HookPayload = match serde_json::from_str(body_str) {
         Ok(p) => p,
         Err(_) => return (StatusCode::BAD_REQUEST, "").into_response(),
     };
@@ -52,8 +57,8 @@ pub async fn post_ai_hook(
 }
 
 pub async fn get_ai_state(
-    State(state): State<AppState>,
-    headers: HeaderMap,
+    State(_state): State<AppState>,
+    _headers: HeaderMap,
 ) -> impl IntoResponse {
     // Validate Bearer token (app key)
     // TODO: Get keys from AppState
@@ -73,8 +78,8 @@ pub async fn get_ai_state(
 }
 
 pub async fn get_ai_report(
-    State(state): State<AppState>,
-    headers: HeaderMap,
+    State(_state): State<AppState>,
+    _headers: HeaderMap,
     Query(query): Query<ReportQuery>,
 ) -> impl IntoResponse {
     // Validate Bearer token (app key)

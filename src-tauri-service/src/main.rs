@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
 
 fn main() {
     // Check if running as worker (relaunched by supervisor) or as supervisor

@@ -1,10 +1,11 @@
 use crate::models::{clamp_idle_threshold, clamp_retention_days, Config};
 use crate::storage::Storage;
+use crate::ai::handlers::{post_ai_hook, get_ai_state, get_ai_report};
 use axum::{
     extract::{Query, State},
     http::StatusCode,
     middleware,
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -51,6 +52,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/activities", get(get_activities))
         .route("/api/config", get(get_config).post(post_config))
         .route("/api/health", get(get_health))
+        .route("/api/ai/hook", post(post_ai_hook))
+        .route("/api/ai/state", get(get_ai_state))
+        .route("/api/ai/report", get(get_ai_report))
         .layer(middleware::from_fn(validate_host_header))
         .with_state(state)
 }
