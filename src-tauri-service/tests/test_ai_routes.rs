@@ -298,7 +298,12 @@ async fn t07_parallel_sessions_count_clock_time_once() {
     let t = Api::new();
     t.hook_in("C:/one", "UserPromptSubmit", "a", json!({})).await;
     t.hook_in("C:/two", "UserPromptSubmit", "b", json!({})).await;
-    t.pass(60);
+    for _ in 0..6 {
+        // Com eventos a cada 10 min: 60 min em silêncio valeriam só 30 (ver x02).
+        t.pass(10);
+        t.hook_in("C:/one", "PostToolUse", "a", tool("Read")).await;
+        t.hook_in("C:/two", "PostToolUse", "b", tool("Read")).await;
+    }
     t.hook_in("C:/one", "Stop", "a", json!({})).await;
     t.hook_in("C:/two", "Stop", "b", json!({})).await;
     let r = t.report(-90, 1).await;

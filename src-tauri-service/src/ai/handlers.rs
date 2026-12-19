@@ -5,12 +5,13 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use chrono::{Utc, DateTime};
+use chrono::Utc;
 use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::api::AppState;
 use crate::log;
+use crate::storage::Storage;
 use super::models::*;
 use super::auth::{validate_bearer_token, KeyScope};
 use super::service::AiService;
@@ -23,13 +24,11 @@ pub struct ReportQuery {
 
 pub async fn post_ai_hook(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    // 1. Authenticate FIRST, before checking anything else including body size
-    if let Err(e) = validate_bearer_token(&headers, &state.auth_keys, KeyScope::Hook).await {
-        return (e, "").into_response();
-    }
+    // Note: Bearer token is already validated by middleware (check_hook_auth_before_body)
+    // so we skip duplicate validation here
 
     // 2. Check body size (1 MB = 1_048_576 bytes) AFTER auth
     if body.len() > 1_048_576 {
@@ -143,8 +142,12 @@ pub async fn get_ai_state(
             });
 
         // Calculate elapsed time (working time, excluding waiting_you)
-        let ai_elapsed_ms = storage_guard.calculate_ai_elapsed_ms_from_spans(&session.session_id)
-            .unwrap_or(session.ai_elapsed_ms);
+        // Use current time and 1 week in past as period to get full session history
+        let now = Utc::now();
+        let one_week_ago = now - chrono::Duration::days(7);
+        let work_intervals = storage_guard.get_work_intervals_after_waiting(&session.session_id, one_week_ago, now)
+            .unwrap_or_default();
+        let ai_elapsed_ms = Storage::sum_intervals_ms(&work_intervals);
 
         drop(storage_guard);
 
@@ -250,78 +253,52 @@ pub async fn get_ai_report(
     };
 
     // 4. Aggregate data
-    let mut interval_coverage: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new(); // For union calculation
-    let mut total_ai_time_ms: u64 = 0; // Keep for per-project calculation
     let mut error_count = 0;
     let mut project_map: HashMap<String, (u64, u32, u32)> = HashMap::new();
     let mut tool_map: HashMap<String, (u32, u64)> = HashMap::new();
     let mut session_reports = Vec::new();
+    let mut all_intervals: Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = Vec::new();
 
     for session in sessions {
-        // Calculate working time from spans in the range [from, to], excluding waiting periods
-        let (ai_time, ai_waiting) = match storage.get_ai_work_spans(&session.session_id) {
-            Ok(spans) => {
-                let mut session_time_ms: u64 = 0;
-                for span in spans {
-                    let start = chrono::DateTime::parse_from_rfc3339(&span.start_at)
-                        .ok()
-                        .map(|dt| dt.with_timezone(&Utc))
-                        .unwrap_or(from);
+        // Calculate working time using intervals (which subtract waiting time)
+        let work_intervals = storage.get_work_intervals_after_waiting(&session.session_id, from, to)
+            .unwrap_or_default();
+        let ai_time = Storage::sum_intervals_ms(&work_intervals);
 
-                    let mut end = span.end_at.as_ref()
-                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&Utc)))
-                        .unwrap_or(to);
+        // Collect intervals for union later
+        all_intervals.extend(work_intervals.clone());
 
-                    // If span is open (no end_at) and would exceed 30 min, truncate at 30 min (no_signal threshold)
-                    // But only if it doesn't have a closed_at
-                    if span.end_at.is_none() {
-                        let now = Utc::now();
-                        let elapsed_since_start = now.signed_duration_since(start);
-                        let max_working_duration = chrono::Duration::minutes(30);
+        let ai_waiting = storage.calculate_ai_waiting_ms_in_range(&session.session_id, from, to)
+            .unwrap_or_default();
 
-                        // Use min(elapsed, 30min, to) to avoid exceeding report boundaries
-                        let _max_duration = max_working_duration.min(to.signed_duration_since(start));
-
-                        if elapsed_since_start > max_working_duration {
-                            end = start + max_working_duration;
-                        } else if now > to {
-                            end = to;
-                        } else {
-                            end = now;
+        // Count errors from StopFailure events in the range
+        if let Ok(events) = storage.get_ai_events(&session.session_id) {
+            for event in events {
+                if event.hook_event_name == "StopFailure" {
+                    if let Ok(event_time) = chrono::DateTime::parse_from_rfc3339(&event.created_at)
+                        .map(|dt| dt.with_timezone(&Utc)) {
+                        if event_time >= from && event_time <= to {
+                            error_count += 1;
                         }
                     }
-
-                    // Only count span if it overlaps with [from, to]
-                    if start < to && end > from {
-                        let overlap_start = start.max(from);
-                        let overlap_end = end.min(to);
-                        let elapsed = overlap_end.signed_duration_since(overlap_start);
-                        session_time_ms += elapsed.num_milliseconds().max(0) as u64;
-
-                        // Add to interval coverage for union calculation
-                        interval_coverage.push((overlap_start, overlap_end));
-                    }
                 }
-
-                // Subtract waiting time within the range
-                let waiting_ms = storage.calculate_ai_waiting_ms(&session.session_id)
-                    .unwrap_or_default();
-                // Waiting time should be clamped to [from, to]
-                // For now, we include all of it (future refinement would clip by time range)
-
-                let adjusted_time = session_time_ms.saturating_sub(waiting_ms);
-                (adjusted_time, waiting_ms)
             }
-            Err(_) => (session.ai_elapsed_ms, session.ai_waiting_ms),
-        };
-
-        // Count errors
-        if session.state == "error" {
-            error_count += 1;
         }
 
-        // Add to total
-        total_ai_time_ms += ai_time;
+        // Count errors for this session (from StopFailure events in range)
+        let mut session_error_count = 0u32;
+        if let Ok(events) = storage.get_ai_events(&session.session_id) {
+            for event in events {
+                if event.hook_event_name == "StopFailure" {
+                    if let Ok(event_time) = chrono::DateTime::parse_from_rfc3339(&event.created_at)
+                        .map(|dt| dt.with_timezone(&Utc)) {
+                        if event_time >= from && event_time <= to {
+                            session_error_count += 1;
+                        }
+                    }
+                }
+            }
+        }
 
         // Aggregate by project
         let (proj_time, proj_sessions, proj_errors) = project_map
@@ -329,9 +306,7 @@ pub async fn get_ai_report(
             .or_insert((0, 0, 0));
         *proj_time += ai_time;
         *proj_sessions += 1;
-        if session.state == "error" {
-            *proj_errors += 1;
-        }
+        *proj_errors += session_error_count;
 
         // Aggregate by tool (from PostToolUse events in range)
         if let Ok(events) = storage.get_ai_events(&session.session_id) {
@@ -350,8 +325,8 @@ pub async fn get_ai_report(
 
                     // Only count if in range
                     if event_time >= from && event_time <= to {
-                        // Find the next tool event time, or use session end (or now if no end)
-                        let next_time = if idx + 1 < tool_events.len() {
+                        // Find the next event time, or use now if last
+                        let mut next_time = if idx + 1 < tool_events.len() {
                             chrono::DateTime::parse_from_rfc3339(&tool_events[idx + 1].created_at)
                                 .ok()
                                 .map(|dt| dt.with_timezone(&Utc))
@@ -363,13 +338,31 @@ pub async fn get_ai_report(
                                 .unwrap_or(Utc::now())
                         };
 
-                        // Calculate time for this tool (from event until next event)
-                        let tool_duration = next_time.signed_duration_since(event_time);
-                        let tool_ms = tool_duration.num_milliseconds().max(0) as u64;
+                        // Cap interval at 30 min
+                        let mut duration = next_time.signed_duration_since(event_time);
+                        if duration > chrono::Duration::minutes(30) {
+                            duration = chrono::Duration::minutes(30);
+                            next_time = event_time + duration;
+                        }
 
-                        let (calls, time) = tool_map.entry(tool.clone()).or_insert((0, 0));
-                        *calls += 1;
-                        *time += tool_ms;
+                        // Use work_intervals to calculate actual work time (excluding waiting)
+                        // Find overlap of [event_time, next_time] with work_intervals
+                        let mut tool_ms = 0u64;
+                        for (interval_start, interval_end) in &work_intervals {
+                            // Check if this interval overlaps with [event_time, next_time]
+                            if interval_start < &next_time && interval_end > &event_time {
+                                let overlap_start = event_time.max(*interval_start);
+                                let overlap_end = next_time.min(*interval_end);
+                                let overlap_duration = overlap_end.signed_duration_since(overlap_start);
+                                tool_ms += overlap_duration.num_milliseconds().max(0) as u64;
+                            }
+                        }
+
+                        if tool_ms > 0 {
+                            let (calls, time) = tool_map.entry(tool.clone()).or_insert((0, 0));
+                            *calls += 1;
+                            *time += tool_ms;
+                        }
                     }
                 }
             }
@@ -407,37 +400,9 @@ pub async fn get_ai_report(
         })
         .collect();
 
-    // Calculate union of intervals for total time (handles parallel sessions)
-    let final_ai_time_ms = if interval_coverage.len() <= 1 {
-        // Single interval or empty: use total_ai_time_ms as-is
-        total_ai_time_ms
-    } else {
-        // Multiple intervals: compute union to handle parallel sessions
-        interval_coverage.sort_by_key(|i| i.0);
-        let mut merged: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
-
-        for (start, end) in interval_coverage {
-            if let Some(last) = merged.last_mut() {
-                if start <= last.1 {
-                    // Overlaps or adjacent, merge
-                    last.1 = last.1.max(end);
-                } else {
-                    // No overlap, add new interval
-                    merged.push((start, end));
-                }
-            } else {
-                merged.push((start, end));
-            }
-        }
-
-        // Sum durations of merged intervals
-        let mut total_ms: u64 = 0;
-        for (start, end) in merged {
-            let duration = end.signed_duration_since(start);
-            total_ms += duration.num_milliseconds().max(0) as u64;
-        }
-        total_ms
-    };
+    // Calculate final time with union of all intervals (handles parallel sessions)
+    let merged_intervals = Storage::merge_intervals(all_intervals);
+    let final_ai_time_ms = Storage::sum_intervals_ms(&merged_intervals);
 
     let response = AiReportResponse {
         period: PeriodInfo {

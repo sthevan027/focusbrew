@@ -65,6 +65,13 @@ impl AiService {
                 )?;
 
                 // Clear any previous pending requests (new prompt = fresh start)
+                // Remove hashes from memory for all requests being cleared
+                if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
+                    let mut hashes = self.input_hashes.lock().await;
+                    for req in requests {
+                        hashes.remove(&req.request_id);
+                    }
+                }
                 storage.clean_all_ai_requests(session_id)?;
             }
 
@@ -104,8 +111,12 @@ impl AiService {
                         if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
                             for req in requests {
                                 if req.tool_name == tool && hashes.get(&req.request_id).map(|h| h.as_str()) == Some(&input_hash) {
+                                    let request_id = req.request_id.clone();
                                     drop(hashes);
-                                    storage.clean_ai_request(&req.request_id)?;
+                                    storage.clean_ai_request(&request_id)?;
+                                    // Remove hash from memory
+                                    let mut hashes = self.input_hashes.lock().await;
+                                    hashes.remove(&request_id);
                                     break;
                                 }
                             }
@@ -145,8 +156,12 @@ impl AiService {
                         if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
                             for req in requests {
                                 if req.tool_name == tool && hashes.get(&req.request_id).map(|h| h.as_str()) == Some(&input_hash) {
+                                    let request_id = req.request_id.clone();
                                     drop(hashes);
-                                    storage.clean_ai_request(&req.request_id)?;
+                                    storage.clean_ai_request(&request_id)?;
+                                    // Remove hash from memory
+                                    let mut hashes = self.input_hashes.lock().await;
+                                    hashes.remove(&request_id);
                                     break;
                                 }
                             }
@@ -209,7 +224,13 @@ impl AiService {
                     None,
                 )?;
 
-                // Clean pending requests
+                // Clean pending requests and remove hashes from memory
+                if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
+                    let mut hashes = self.input_hashes.lock().await;
+                    for req in requests {
+                        hashes.remove(&req.request_id);
+                    }
+                }
                 storage.clean_all_ai_requests(session_id)?;
             }
 
@@ -232,7 +253,13 @@ impl AiService {
                     None,
                 )?;
 
-                // Clean pending requests
+                // Clean pending requests and remove hashes from memory
+                if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
+                    let mut hashes = self.input_hashes.lock().await;
+                    for req in requests {
+                        hashes.remove(&req.request_id);
+                    }
+                }
                 storage.clean_all_ai_requests(session_id)?;
             }
 
@@ -255,7 +282,13 @@ impl AiService {
                     None,
                 )?;
 
-                // Clean all pending requests
+                // Clean all pending requests and remove hashes from memory
+                if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
+                    let mut hashes = self.input_hashes.lock().await;
+                    for req in requests {
+                        hashes.remove(&req.request_id);
+                    }
+                }
                 storage.clean_all_ai_requests(session_id)?;
             }
 
@@ -345,32 +378,6 @@ impl AiService {
         }
 
         Ok(current_state.clone())
-    }
-
-    /// Calculate elapsed working time (excluding waiting_you)
-    pub async fn calculate_ai_elapsed_ms(&self, session_id: &str) -> Result<u64, String> {
-        let storage = self.storage.lock().await;
-        let session = storage.get_ai_session(session_id)?;
-
-        // If stored value exists, return it
-        if session.ai_elapsed_ms > 0 {
-            return Ok(session.ai_elapsed_ms);
-        }
-
-        // Calculate from start to end (or now)
-        let start = chrono::DateTime::parse_from_rfc3339(&session.started_at)
-            .ok()
-            .map(|dt| dt.with_timezone(&Utc))
-            .ok_or("Invalid started_at")?;
-
-        let end = session.ended_at.as_ref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&Utc)))
-            .unwrap_or_else(Utc::now);
-
-        let elapsed = end.signed_duration_since(start);
-        let ms = elapsed.num_milliseconds().max(0) as u64;
-
-        Ok(ms)
     }
 }
 

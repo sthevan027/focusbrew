@@ -1,7 +1,7 @@
 use crate::models::{clamp_idle_threshold, clamp_retention_days, Config};
 use crate::storage::Storage;
 use crate::ai::handlers::{post_ai_hook, get_ai_state, get_ai_report};
-use crate::ai::auth::AuthKeys;
+use crate::ai::auth::{AuthKeys, validate_bearer_token, KeyScope};
 use crate::ai::keystore::WindowsCredentialStore;
 use axum::{
     extract::{Query, State},
@@ -64,9 +64,27 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ai/state", get(get_ai_state))
         .route("/api/ai/report", get(get_ai_report))
         .route("/api/ai/hook", post(post_ai_hook))
+        .layer(middleware::from_fn_with_state(state.clone(), check_hook_auth_before_body))
         .layer(middleware::from_fn(validate_host_header))
         .with_state(state)
 }
+// Middleware: Validate Bearer token EARLY for /api/ai/hook to reject bad auth before reading large body.
+// This prevents the Axum default body limit from blocking before authentication can fail.
+async fn check_hook_auth_before_body(
+    State(state): State<AppState>,
+    req: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, StatusCode> {
+    // Only validate early for the hook endpoint
+    if req.uri().path() == "/api/ai/hook" && req.method() == axum::http::Method::POST {
+        // Check auth headers without reading the body
+        if validate_bearer_token(req.headers(), &state.auth_keys, KeyScope::Hook).await.is_err() {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
+    Ok(next.run(req).await)
+}
+
 // Middleware: Validate Host header to prevent DNS rebinding attacks.
 // This API is only ever called by this process's own reqwest client (Tauri backend),
 // never by browser JS, so CORS headers are not needed here.

@@ -3,6 +3,8 @@ use crate::ai::models::{AiSession, AiRequest, AiEvent, AiWorkSpan};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection};
 
+type DateInterval = (DateTime<Utc>, DateTime<Utc>);
+
 /// Seconds one activity row contributes inside `[?1, ?2)`; both bound as fixed-width timestamps.
 const OVERLAP_SECS: &str = "(MIN(julianday(COALESCE(ended_at, ?2)), julianday(?2)) - MAX(julianday(started_at), julianday(?1))) * 86400";
 
@@ -61,9 +63,7 @@ impl Storage {
                     ended_at TIMESTAMP,
                     last_event_at TIMESTAMP NOT NULL,
                     created_at TIMESTAMP NOT NULL,
-                    updated_at TIMESTAMP NOT NULL,
-                    ai_elapsed_ms INTEGER NOT NULL DEFAULT 0,
-                    ai_waiting_ms INTEGER NOT NULL DEFAULT 0
+                    updated_at TIMESTAMP NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS ai_work_spans (
                     span_id TEXT PRIMARY KEY,
@@ -77,7 +77,6 @@ impl Storage {
                     request_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL REFERENCES ai_sessions(session_id),
                     tool_name TEXT NOT NULL,
-                    input_hash TEXT,
                     created_at TIMESTAMP NOT NULL,
                     cleaned_at TIMESTAMP,
                     FOREIGN KEY (session_id) REFERENCES ai_sessions(session_id) ON DELETE CASCADE
@@ -119,63 +118,10 @@ impl Storage {
                 .map_err(|e| format!("Failed to migrate schema: {e}"))?;
         }
 
-        // Add AI elapsed and waiting columns if missing
-        self.add_ai_elapsed_columns_if_missing()?;
-
         Ok(())
     }
 
     /// Add ai_elapsed_ms and ai_waiting_ms columns to ai_sessions if missing
-    fn add_ai_elapsed_columns_if_missing(&self) -> Result<(), String> {
-        // Check if table exists
-        let table_exists: bool = self
-            .db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_sessions')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| format!("Failed to check table existence: {e}"))?;
-
-        if !table_exists {
-            return Ok(());
-        }
-
-        // Check for ai_elapsed_ms column
-        let elapsed_present: bool = self
-            .db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_sessions') WHERE name = 'ai_elapsed_ms')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| format!("Failed to inspect schema: {e}"))?;
-
-        if !elapsed_present {
-            self.db
-                .execute("ALTER TABLE ai_sessions ADD COLUMN ai_elapsed_ms INTEGER NOT NULL DEFAULT 0", [])
-                .map_err(|e| format!("Failed to add ai_elapsed_ms: {e}"))?;
-        }
-
-        // Check for ai_waiting_ms column
-        let waiting_present: bool = self
-            .db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_sessions') WHERE name = 'ai_waiting_ms')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| format!("Failed to inspect schema: {e}"))?;
-
-        if !waiting_present {
-            self.db
-                .execute("ALTER TABLE ai_sessions ADD COLUMN ai_waiting_ms INTEGER NOT NULL DEFAULT 0", [])
-                .map_err(|e| format!("Failed to add ai_waiting_ms: {e}"))?;
-        }
-
-        Ok(())
-    }
-
     pub fn write_activity(&self, record: &ActivityRecord) -> Result<(), String> {
         self.db
             .execute(
@@ -310,9 +256,8 @@ impl Storage {
             self.db
                 .execute(
                     "INSERT INTO ai_sessions
-                     (session_id, cwd, state, started_at, created_at, updated_at, last_event_at,
-                      ai_elapsed_ms, ai_waiting_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0)",
+                     (session_id, cwd, state, started_at, created_at, updated_at, last_event_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![session_id, cwd, state, now, now, now, now],
                 )
                 .map_err(|e| format!("Failed to insert session: {e}"))?;
@@ -325,7 +270,7 @@ impl Storage {
         self.db
             .query_row(
                 "SELECT session_id, cwd, state, started_at, ended_at, last_event_at,
-                        created_at, updated_at, ai_elapsed_ms, ai_waiting_ms
+                        created_at, updated_at
                  FROM ai_sessions WHERE session_id = ?1",
                 params![session_id],
                 |row| {
@@ -338,8 +283,8 @@ impl Storage {
                         last_event_at: row.get(5)?,
                         created_at: row.get(6)?,
                         updated_at: row.get(7)?,
-                        ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
-                        ai_waiting_ms: row.get::<_, i64>(9)? as u64,
+                        ai_elapsed_ms: 0,
+                        ai_waiting_ms: 0,
                     })
                 },
             )
@@ -352,7 +297,7 @@ impl Storage {
             .db
             .prepare(
                 "SELECT session_id, cwd, state, started_at, ended_at, last_event_at,
-                        created_at, updated_at, ai_elapsed_ms, ai_waiting_ms
+                        created_at, updated_at
                  FROM ai_sessions ORDER BY created_at DESC",
             )
             .map_err(|e| format!("Failed to prepare query: {e}"))?;
@@ -368,8 +313,8 @@ impl Storage {
                     last_event_at: row.get(5)?,
                     created_at: row.get(6)?,
                     updated_at: row.get(7)?,
-                    ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
-                    ai_waiting_ms: row.get::<_, i64>(9)? as u64,
+                    ai_elapsed_ms: 0,
+                    ai_waiting_ms: 0,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
@@ -412,25 +357,6 @@ impl Storage {
                 params![now, now, session_id],
             )
             .map_err(|e| format!("Failed to reset session ended_at: {e}"))?;
-        Ok(())
-    }
-
-    /// Update elapsed and waiting times
-    pub fn update_ai_session_times(
-        &self,
-        session_id: &str,
-        ai_elapsed_ms: u64,
-        ai_waiting_ms: u64,
-    ) -> Result<(), String> {
-        let now = fmt_ts(Utc::now());
-
-        self.db
-            .execute(
-                "UPDATE ai_sessions SET ai_elapsed_ms = ?1, ai_waiting_ms = ?2, updated_at = ?3
-                 WHERE session_id = ?4",
-                params![ai_elapsed_ms as i64, ai_waiting_ms as i64, now, session_id],
-            )
-            .map_err(|e| format!("Failed to update session times: {e}"))?;
         Ok(())
     }
 
@@ -532,43 +458,310 @@ impl Storage {
         Ok(waiting_ms)
     }
 
-    pub fn calculate_ai_elapsed_ms_from_spans(&self, session_id: &str) -> Result<u64, String> {
-        let spans = self.get_ai_work_spans(session_id)?;
+    /// Calculate work intervals based on events (not spans).
+    /// Each interval between events is capped at 30 min, waiting time is subtracted.
+    pub fn calculate_work_intervals(
+        &self,
+        session_id: &str,
+        from: chrono::DateTime<chrono::Utc>,
+        to: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, String> {
+        let events = self.get_ai_events(session_id)?;
+        if events.is_empty() {
+            return Ok(0);
+        }
+
+        // Parse all event times and sort chronologically (events are returned DESC from DB)
+        let mut event_times: Vec<chrono::DateTime<chrono::Utc>> = Vec::new();
+        for event in &events {
+            if let Ok(et) = chrono::DateTime::parse_from_rfc3339(&event.created_at)
+                .map(|dt| dt.with_timezone(&chrono::Utc)) {
+                event_times.push(et);
+            }
+        }
+        event_times.sort();
+
+        // Create intervals between consecutive events, capped at 30 min
+        let mut intervals: Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = Vec::new();
+        for i in 0..event_times.len() {
+            let start = event_times[i];
+            let end = if i + 1 < event_times.len() {
+                event_times[i + 1]
+            } else {
+                // For last interval, use min(now, to) to respect report period
+                chrono::Utc::now().min(to)
+            };
+
+            let mut duration = end.signed_duration_since(start);
+            let max_duration = chrono::Duration::minutes(30);
+
+            // Cap at 30 min
+            if duration > max_duration {
+                duration = max_duration;
+            }
+
+            let interval_end = start + duration;
+            intervals.push((start, interval_end));
+        }
+
+        // Calculate total working time in [from, to], subtract waiting
         let mut total_ms: u64 = 0;
-
-        for span in spans {
-            let start = chrono::DateTime::parse_from_rfc3339(&span.start_at)
-                .ok()
-                .map(|dt| dt.with_timezone(&chrono::Utc));
-
-            let end = span.end_at.as_ref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&chrono::Utc)));
-
-            if let Some(start_time) = start {
-                let now = chrono::Utc::now();
-                let mut end_time = end.unwrap_or(now);
-
-                // If span is open (no end_at) and would exceed 30 min, truncate at 30 min (no_signal threshold)
-                if end.is_none() {
-                    let elapsed_since_start = now.signed_duration_since(start_time);
-                    let max_working_duration = chrono::Duration::minutes(30);
-
-                    if elapsed_since_start > max_working_duration {
-                        end_time = start_time + max_working_duration;
-                    } else {
-                        end_time = now;
-                    }
-                }
-
-                let elapsed = end_time.signed_duration_since(start_time);
-                total_ms += elapsed.num_milliseconds().max(0) as u64;
+        for (start, end) in intervals {
+            if start < to && end > from {
+                let overlap_start = start.max(from);
+                let overlap_end = end.min(to);
+                let overlap_duration = overlap_end.signed_duration_since(overlap_start);
+                total_ms += overlap_duration.num_milliseconds().max(0) as u64;
             }
         }
 
-        // Subtract waiting time from total time
-        let waiting_ms = self.calculate_ai_waiting_ms(session_id).unwrap_or(0);
+        // Subtract waiting time (also clipped to [from, to])
+        let waiting_ms = self.calculate_ai_waiting_ms_in_range(session_id, from, to)?;
         Ok(total_ms.saturating_sub(waiting_ms))
     }
+
+    /// Get work intervals AFTER subtracting waiting time (for union across sessions)
+    pub fn get_work_intervals_after_waiting(
+        &self,
+        session_id: &str,
+        from: chrono::DateTime<chrono::Utc>,
+        to: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<DateInterval>, String> {
+        let events = self.get_ai_events(session_id)?;
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Parse event times and types, sort chronologically
+        let mut event_data: Vec<(DateTime<Utc>, String)> = Vec::new();
+        for event in &events {
+            if let Ok(et) = chrono::DateTime::parse_from_rfc3339(&event.created_at)
+                .map(|dt| dt.with_timezone(&chrono::Utc)) {
+                event_data.push((et, event.hook_event_name.clone()));
+            }
+        }
+        event_data.sort_by_key(|e| e.0);
+
+        // Create raw intervals between consecutive events, skip intervals starting from Stop/StopFailure/SessionEnd
+        let mut raw_intervals: Vec<DateInterval> = Vec::new();
+        for i in 0..event_data.len() {
+            let (start, event_name) = &event_data[i];
+
+            // Skip creating interval FROM Stop/StopFailure/SessionEnd
+            if event_name == "Stop" || event_name == "StopFailure" || event_name == "SessionEnd" {
+                continue;
+            }
+
+            let end = if i + 1 < event_data.len() {
+                event_data[i + 1].0
+            } else {
+                chrono::Utc::now().min(to)
+            };
+
+            let mut duration = end.signed_duration_since(*start);
+            if duration > chrono::Duration::minutes(30) {
+                duration = chrono::Duration::minutes(30);
+            }
+
+            let interval_end = *start + duration;
+            raw_intervals.push((*start, interval_end));
+        }
+
+        // Get all waiting periods for this session
+        let mut stmt = self
+            .db
+            .prepare("SELECT created_at, cleaned_at FROM ai_requests WHERE session_id = ?1")
+            .map_err(|e| format!("Failed to prepare query: {e}"))?;
+
+        let all_requests: Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = stmt
+            .query_map(params![session_id], |row| {
+                let created_at: String = row.get(0)?;
+                let cleaned_at: Option<String> = row.get(1)?;
+                let end_at = cleaned_at.unwrap_or_else(|| fmt_ts(chrono::Utc::now()));
+
+                let created = chrono::DateTime::parse_from_rfc3339(&created_at)
+                    .ok()
+                    .map(|dt| dt.with_timezone(&chrono::Utc))
+                    .unwrap_or_else(chrono::Utc::now);
+                let ended = chrono::DateTime::parse_from_rfc3339(&end_at)
+                    .ok()
+                    .map(|dt| dt.with_timezone(&chrono::Utc))
+                    .unwrap_or_else(chrono::Utc::now);
+
+                Ok((created, ended))
+            })
+            .map_err(|e| format!("Query failed: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Row mapping failed: {e}"))?;
+
+        // Create merged waiting intervals (don't clip yet)
+        let mut waiting_intervals: Vec<DateInterval> = Vec::new();
+        for (created, ended) in all_requests {
+            let wait_start = created + Duration::seconds(1);
+            waiting_intervals.push((wait_start, ended));
+        }
+
+        waiting_intervals.sort_by_key(|i| i.0);
+        let mut merged_waiting: Vec<DateInterval> = Vec::new();
+        for (start, end) in waiting_intervals {
+            if let Some(last) = merged_waiting.last_mut() {
+                if start <= last.1 {
+                    last.1 = last.1.max(end);
+                } else {
+                    merged_waiting.push((start, end));
+                }
+            } else {
+                merged_waiting.push((start, end));
+            }
+        }
+
+        // Subtract waiting from raw intervals
+        let mut work_intervals: Vec<DateInterval> = Vec::new();
+        for (start, end) in raw_intervals {
+            let mut current = start;
+            for (wait_start, wait_end) in &merged_waiting {
+                if current < end && wait_end > &current {
+                    // Before waiting starts, add interval
+                    if current < *wait_start && current < end {
+                        work_intervals.push((current, (*wait_start).min(end)));
+                    }
+                    // Skip the waiting period
+                    current = (*wait_end).max(current);
+                }
+            }
+            // Add remaining after waiting
+            if current < end {
+                work_intervals.push((current, end));
+            }
+        }
+
+        // Clip final intervals to [from, to]
+        let mut final_intervals: Vec<DateInterval> = Vec::new();
+        for (start, end) in work_intervals {
+            if start < to && end > from {
+                let clipped_start = start.max(from);
+                let clipped_end = end.min(to);
+                if clipped_end > clipped_start {
+                    final_intervals.push((clipped_start, clipped_end));
+                }
+            }
+        }
+
+        Ok(final_intervals)
+    }
+
+    /// Sum duration of intervals in milliseconds
+    pub fn sum_intervals_ms(intervals: &[DateInterval]) -> u64 {
+        intervals.iter()
+            .map(|(start, end)| {
+                let duration = end.signed_duration_since(*start);
+                duration.num_milliseconds().max(0) as u64
+            })
+            .sum()
+    }
+
+    /// Merge overlapping intervals and return the union
+    pub fn merge_intervals(intervals: Vec<DateInterval>) -> Vec<DateInterval> {
+        if intervals.is_empty() {
+            return Vec::new();
+        }
+
+        let mut sorted = intervals;
+        sorted.sort_by_key(|i| i.0);
+
+        let mut merged: Vec<DateInterval> = Vec::new();
+        for (start, end) in sorted {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1 {
+                    last.1 = last.1.max(end);
+                } else {
+                    merged.push((start, end));
+                }
+            } else {
+                merged.push((start, end));
+            }
+        }
+        merged
+    }
+
+    /// Calculate waiting time within a specific [from, to] range (union of overlapping waits)
+    pub fn calculate_ai_waiting_ms_in_range(
+        &self,
+        session_id: &str,
+        from: chrono::DateTime<chrono::Utc>,
+        to: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, String> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT created_at, cleaned_at FROM ai_requests WHERE session_id = ?1",
+            )
+            .map_err(|e| format!("Failed to prepare query: {e}"))?;
+
+        let all_requests: Vec<(String, String)> = stmt
+            .query_map(params![session_id], |row| {
+                let created_at: String = row.get(0)?;
+                let cleaned_at: Option<String> = row.get(1)?;
+                Ok((created_at, cleaned_at.unwrap_or_else(|| fmt_ts(chrono::Utc::now()))))
+            })
+            .map_err(|e| format!("Query failed: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Row mapping failed: {e}"))?;
+
+        // Calculate union of overlapping wait periods
+        let mut intervals: Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = Vec::new();
+
+        for (created_at, end_at) in all_requests {
+            if let (Ok(created), Ok(ended)) = (
+                chrono::DateTime::parse_from_rfc3339(&created_at).map(|dt| dt.with_timezone(&chrono::Utc)),
+                chrono::DateTime::parse_from_rfc3339(&end_at).map(|dt| dt.with_timezone(&chrono::Utc)),
+            ) {
+                let wait_start = created + Duration::seconds(1);
+
+                // Clip to [from, to]
+                if wait_start < to && ended > from {
+                    let overlap_start = wait_start.max(from);
+                    let overlap_end = ended.min(to);
+
+                    if overlap_end > overlap_start {
+                        intervals.push((overlap_start, overlap_end));
+                    }
+                }
+            }
+        }
+
+        // Merge overlapping intervals
+        if intervals.is_empty() {
+            return Ok(0);
+        }
+
+        intervals.sort_by_key(|i| i.0);
+        let mut merged: Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = Vec::new();
+
+        for (start, end) in intervals {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1 {
+                    // Overlaps, merge
+                    last.1 = last.1.max(end);
+                } else {
+                    // No overlap, add new interval
+                    merged.push((start, end));
+                }
+            } else {
+                merged.push((start, end));
+            }
+        }
+
+        // Sum durations
+        let mut waiting_ms: u64 = 0;
+        for (start, end) in merged {
+            let duration = end.signed_duration_since(start);
+            waiting_ms += duration.num_milliseconds().max(0) as u64;
+        }
+
+        Ok(waiting_ms)
+    }
+
 
     /// Create pending request (input_hash is memory-only for privacy)
     pub fn create_ai_request(
@@ -716,7 +909,7 @@ impl Storage {
             .db
             .prepare(
                 "SELECT session_id, cwd, state, started_at, ended_at, last_event_at,
-                        created_at, updated_at, ai_elapsed_ms, ai_waiting_ms
+                        created_at, updated_at
                  FROM ai_sessions
                  WHERE started_at < ?2 AND (ended_at IS NULL OR ended_at >= ?1)
                  ORDER BY started_at DESC",
@@ -734,8 +927,8 @@ impl Storage {
                     last_event_at: row.get(5)?,
                     created_at: row.get(6)?,
                     updated_at: row.get(7)?,
-                    ai_elapsed_ms: row.get::<_, i64>(8)? as u64,
-                    ai_waiting_ms: row.get::<_, i64>(9)? as u64,
+                    ai_elapsed_ms: 0,
+                    ai_waiting_ms: 0,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
