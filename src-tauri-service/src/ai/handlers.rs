@@ -280,7 +280,7 @@ pub async fn get_ai_report(
                         let max_working_duration = chrono::Duration::minutes(30);
 
                         // Use min(elapsed, 30min, to) to avoid exceeding report boundaries
-                        let max_duration = max_working_duration.min(to.signed_duration_since(start));
+                        let _max_duration = max_working_duration.min(to.signed_duration_since(start));
 
                         if elapsed_since_start > max_working_duration {
                             end = start + max_working_duration;

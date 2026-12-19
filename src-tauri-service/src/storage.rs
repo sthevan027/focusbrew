@@ -546,7 +546,7 @@ impl Storage {
 
             if let Some(start_time) = start {
                 let now = chrono::Utc::now();
-                let mut end_time = end.unwrap_or_else(|| now);
+                let mut end_time = end.unwrap_or(now);
 
                 // If span is open (no end_at) and would exceed 30 min, truncate at 30 min (no_signal threshold)
                 if end.is_none() {
