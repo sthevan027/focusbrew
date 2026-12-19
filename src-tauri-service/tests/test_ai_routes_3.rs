@@ -1,0 +1,240 @@
+//! Testes de aceite da Fase 1a (PR #48), parte 3. Copiar para src-tauri-service/tests/test_ai_routes_3.rs.
+//! Usam um banco temporário e um cofre em memória: nunca o banco nem o cofre reais.
+//! `pass(n)` simula n minutos: empurra para trás todas as colunas `*_at` das tabelas `ai_*`.
+//! Por isso, os horários precisam ficar nessas colunas.
+#![allow(unused)]
+use axum::{body::Body, http::Request};
+use focusbrew_tracker::{
+    ai::{
+        auth::AuthKeys,
+        keystore::{InMemoryKeyStore, KeyStore},
+        utils::generate_uuid,
+    },
+    api::{build_router, AppState},
+    models::Config,
+    storage::Storage,
+};
+use serde_json::{json, Value};
+use std::{sync::Arc, time::Duration};
+use tower::ServiceExt;
+
+const HOOK: &str = "hook-key-for-tests";
+const APP: &str = "app-key-for-tests";
+
+struct Api {
+    router: axum::Router,
+    path: String,
+    hashes: Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
+}
+
+impl Drop for Api {
+    fn drop(&mut self) {
+        // No Windows o arquivo só pode ser apagado depois de fechar o banco.
+        self.router = axum::Router::new();
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.path));
+        }
+    }
+}
+
+impl Api {
+    fn new() -> Self {
+        Self::with_keys(true)
+    }
+
+    fn with_keys(create: bool) -> Self {
+        let file = format!("focusbrew-ai-test-{}.db", generate_uuid());
+        let path = std::env::temp_dir().join(file).to_string_lossy().to_string();
+        let store = InMemoryKeyStore::new();
+        if create {
+            store.set_key("ai-hook-key", HOOK).unwrap();
+            store.set_key("ai-app-key", APP).unwrap();
+        }
+        let mut state = AppState::new(Storage::new(&path).unwrap(), Config::default());
+        state.auth_keys = AuthKeys::new(Arc::new(store));
+        let hashes = state.input_hashes.clone();
+        Api { router: build_router(state), path, hashes }
+    }
+
+    async fn call(&self, method: &str, uri: &str, key: &str, body: Vec<u8>) -> (u16, String) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {key}"))
+            .header("content-type", "application/json")
+            .header("content-length", body.len())
+            .body(Body::from(body))
+            .unwrap();
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let status = res.status().as_u16();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    async fn hook_in(&self, cwd: &str, event: &str, id: &str, extra: Value) -> (u16, String) {
+        let mut v = json!({ "hook_event_name": event, "session_id": id, "cwd": cwd });
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        self.call("POST", "/api/ai/hook", HOOK, v.to_string().into_bytes()).await
+    }
+
+    async fn hook(&self, event: &str, id: &str, extra: Value) {
+        let res = self.hook_in("C:/proj", event, id, extra).await;
+        assert_eq!(res, (200, String::new()), "{event} deve responder 200 com corpo vazio");
+    }
+
+    async fn session(&self, id: &str) -> Option<Value> {
+        let (status, body) = self.call("GET", "/api/ai/state", APP, vec![]).await;
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        v["sessions"].as_array().unwrap().iter().find(|s| s["session_id"] == id).cloned()
+    }
+
+    async fn state(&self, id: &str) -> String {
+        self.session(id).await.expect("sessão deveria aparecer")["state"].as_str().unwrap().into()
+    }
+
+    async fn worked(&self, id: &str) -> f64 {
+        minutes(&self.session(id).await.expect("sessão deveria aparecer")["ai_elapsed_ms"])
+    }
+
+    /// Relatório de `from` a `to`, em minutos relativos a agora.
+    async fn report(&self, from: i64, to: i64) -> Value {
+        let at = |m: i64| {
+            (chrono::Utc::now() + chrono::Duration::minutes(m))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        let uri = format!("/api/ai/report?from={}&to={}", at(from), at(to));
+        let (status, body) = self.call("GET", &uri, APP, vec![]).await;
+        assert_eq!(status, 200);
+        serde_json::from_str(&body).unwrap()
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(&self.path).unwrap()
+    }
+
+    /// Todas as colunas de texto das tabelas ai_*: (tabela, coluna).
+    fn columns(&self) -> Vec<(String, String)> {
+        let db = self.db();
+        let mut q = db
+            .prepare(
+                "SELECT m.name, c.name FROM sqlite_master m, pragma_table_info(m.name) c
+                 WHERE m.type = 'table' AND m.name LIKE 'ai\\_%' ESCAPE '\\'",
+            )
+            .unwrap();
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    }
+
+    fn pass(&self, min: i64) {
+        let db = self.db();
+        for (table, col) in self.columns().into_iter().filter(|(_, c)| c.ends_with("_at")) {
+            db.execute(
+                &format!(
+                    "UPDATE {table} SET {col} = strftime('%Y-%m-%dT%H:%M:%fZ', {col}, '-{min} minutes')
+                     WHERE {col} IS NOT NULL"
+                ),
+                [],
+            )
+            .unwrap();
+        }
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.db().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+}
+
+fn minutes(v: &Value) -> f64 {
+    v.as_f64().expect("número em ms") / 60_000.0
+}
+
+#[track_caller]
+fn near(got: f64, want: f64) {
+    assert!((got - want).abs() < 0.2, "esperado {want} min, veio {got:.1} min");
+}
+
+fn bash(cmd: &str) -> Value {
+    json!({ "tool_name": "Bash", "tool_input": { "command": cmd } })
+}
+
+fn tool(name: &str) -> Value {
+    json!({ "tool_name": name, "tool_input": { "x": 1 } })
+}
+
+#[tokio::test]
+async fn y01_idle_time_between_stop_and_the_next_prompt_is_not_work() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.pass(10);
+    t.hook("Stop", "a", json!({})).await;
+    t.pass(20);
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.pass(5);
+    t.hook("Stop", "a", json!({})).await;
+    t.pass(15);
+    near(t.worked("a").await, 15.0);
+    near(minutes(&t.report(-90, 1).await["summary"]["ai_time_ms"]), 15.0);
+}
+
+#[tokio::test]
+async fn y02_wait_longer_than_30_minutes_does_not_eat_real_work() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.pass(10);
+    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.pass(40);
+    t.hook("PostToolUse", "a", bash("ls")).await;
+    t.pass(5);
+    t.hook("Stop", "a", json!({})).await;
+    near(t.worked("a").await, 15.0);
+    near(minutes(&t.report(-90, 1).await["summary"]["ai_time_ms"]), 15.0);
+}
+
+#[tokio::test]
+async fn y03_tool_time_leaves_out_waiting_and_idle_time() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("PostToolUse", "a", tool("Read")).await;
+    t.pass(5);
+    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.pass(10);
+    t.hook("PostToolUse", "a", bash("ls")).await;
+    t.pass(5);
+    t.hook("Stop", "a", json!({})).await;
+    t.pass(20);
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("Stop", "a", json!({})).await;
+    let r = t.report(-90, 1).await;
+    for name in ["Read", "Bash"] {
+        let rows = r["by_tool"].as_array().unwrap();
+        let row = rows.iter().find(|x| x["tool_name"] == name).expect(name);
+        near(minutes(&row["ai_time_ms"]), 5.0);
+    }
+}
+
+#[tokio::test]
+async fn y04_right_key_keeps_the_1_mb_limit() {
+    let t = Api::new();
+    assert_eq!(t.call("POST", "/api/ai/hook", HOOK, vec![b'x'; 1_100_000]).await.0, 413);
+    assert_eq!(t.call("POST", "/api/ai/hook", HOOK, vec![b'x'; 3_000_000]).await.0, 413);
+}
+
+#[tokio::test]
+async fn y05_command_hash_leaves_memory_when_the_request_is_cleared() {
+    let t = Api::new();
+    for (end, extra) in [
+        ("PostToolUse", bash("ls")),
+        ("Stop", json!({})),
+        ("UserPromptSubmit", json!({})),
+        ("SessionEnd", json!({})),
+    ] {
+        t.hook("UserPromptSubmit", "a", json!({})).await;
+        t.hook("PermissionRequest", "a", bash("ls")).await;
+        assert_eq!(t.hashes.lock().await.len(), 1);
+        t.hook(end, "a", extra).await;
+        assert_eq!(t.hashes.lock().await.len(), 0, "sobrou hash depois de {end}");
+    }
+}

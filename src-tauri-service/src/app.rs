@@ -56,6 +56,10 @@ pub fn open_state() -> Result<AppState, String> {
     if let Err(e) = storage.cleanup_old_records(config.retention_days) {
         log::write(&format!("retention cleanup failed: {e}"));
     }
+    // Clean up old AI records using configured retention
+    if let Err(e) = storage.cleanup_old_ai_records(config.retention_days) {
+        log::write(&format!("AI record cleanup failed: {e}"));
+    }
     Ok(AppState::new(storage, config))
 }
 
