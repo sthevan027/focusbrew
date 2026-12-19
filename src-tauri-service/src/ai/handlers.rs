@@ -123,6 +123,7 @@ pub async fn get_ai_state(
                 let pending_ms = Utc::now().signed_duration_since(created_at).num_milliseconds().max(0) as u64;
 
                 RequestSnapshot {
+                    question: super::service::is_question(&req.tool_name),
                     request_id: req.request_id,
                     tool_name: req.tool_name,
                     created_at: req.created_at,

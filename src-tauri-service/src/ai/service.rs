@@ -6,10 +6,47 @@ use chrono::Utc;
 use tokio::sync::Mutex;
 use super::utils::{generate_uuid, hash_request};
 
-/// Tools that only finish after the person answers. Claude adds the answer to their
+/// OpenBot cards that stop the agent until the person answers, by exact name. Each one was
+/// checked against the tool description. Tools that wait only sometimes are left out, and so
+/// is every other `mcp__openbot__*` tool.
+const OPENBOT_CARDS: [&str; 9] = [
+    "mcp__openbot__acknowledge_request",
+    "mcp__openbot__ask_ui",
+    "mcp__openbot__ask_user",
+    "mcp__openbot__request_api_key",
+    "mcp__openbot__request_location",
+    "mcp__openbot__send_gmail_draft",
+    "mcp__openbot_browser__request_link_payment",
+    "mcp__openbot_browser__request_takeover",
+    "mcp__openbot_browser__request_vault_item",
+];
+
+/// Requests that the widget shows as a question
+pub fn is_question(tool: &str) -> bool {
+    tool == "AskUserQuestion" || OPENBOT_CARDS.contains(&tool)
+}
+
+/// Tools that only finish after the person answers. Claude may add the answer to their
 /// input, so their requests are matched by name instead of by input.
 fn needs_person(tool: &str) -> bool {
-    matches!(tool, "AskUserQuestion" | "ExitPlanMode")
+    tool == "ExitPlanMode" || is_question(tool)
+}
+
+/// OpenBot can also open a card through `tool_call`: answer with the card's own name then.
+/// Only the `name` field of the input is read, and nothing of the input is kept.
+fn called_tool<'a>(tool: &'a str, input: Option<&serde_json::Value>) -> &'a str {
+    if tool != "mcp__openbot__tool_call" {
+        return tool;
+    }
+    let Some(name) = input.and_then(|v| v.get("name")).and_then(|v| v.as_str()) else {
+        return tool;
+    };
+    // `name` comes as "openbot.ask_ui" or as "mcp__openbot__ask_ui"
+    let full = match name.split_once('.') {
+        Some((server, short)) => format!("mcp__{server}__{short}"),
+        None => name.to_string(),
+    };
+    OPENBOT_CARDS.into_iter().find(|card| *card == full).unwrap_or(tool)
 }
 
 fn ensure_span(storage: &Storage, session_id: &str) -> Result<(), String> {
@@ -117,7 +154,8 @@ impl AiService {
 
                 if let Some(tool) = tool_name {
                     storage.upsert_ai_session(session_id, cwd, "working")?;
-                    close_request(&storage, &mut hashes, session_id, tool, payload.tool_input.as_ref())?;
+                    let input = payload.tool_input.as_ref();
+                    close_request(&storage, &mut hashes, session_id, called_tool(tool, input), input)?;
                 }
             }
 
@@ -127,7 +165,8 @@ impl AiService {
                 storage.create_ai_event(&event_id, session_id, event_name, None, Some("error"))?;
 
                 if let Some(tool) = tool_name {
-                    close_request(&storage, &mut hashes, session_id, tool, payload.tool_input.as_ref())?;
+                    let input = payload.tool_input.as_ref();
+                    close_request(&storage, &mut hashes, session_id, called_tool(tool, input), input)?;
                 }
             }
 
@@ -135,17 +174,20 @@ impl AiService {
             // with a note. It is the only signal for that case.
             "PostToolBatch" => {
                 for call in payload.tool_calls.iter().flatten() {
-                    close_request(&storage, &mut hashes, session_id, &call.tool_name, call.tool_input.as_ref())?;
+                    let input = call.tool_input.as_ref();
+                    let tool = called_tool(&call.tool_name, input);
+                    close_request(&storage, &mut hashes, session_id, tool, input)?;
                 }
             }
 
             "PermissionRequest" => {
                 ensure_span(&storage, session_id)?;
                 let request_id = generate_uuid();
-                let tool_name = tool_name.unwrap_or("unknown");
+                let tool_name = called_tool(tool_name.unwrap_or("unknown"), payload.tool_input.as_ref());
 
-                // Input hash lives in memory only, never in the database
-                if let Some(input) = payload.tool_input.as_ref() {
+                // Input hash lives in memory only, never in the database. Requests that are
+                // matched by name need none.
+                if let Some(input) = payload.tool_input.as_ref().filter(|_| !needs_person(tool_name)) {
                     let input_hash = hash_request(&input.to_string());
                     hashes.insert(request_id.clone(), input_hash);
                 }

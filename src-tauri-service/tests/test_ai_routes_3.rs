@@ -244,3 +244,103 @@ async fn y05_command_hash_leaves_memory_when_the_request_is_cleared() {
         assert_eq!(t.hashes.lock().await.len(), 0, "sobrou hash depois de {end}");
     }
 }
+
+/// Cartões do OpenBot que esperam a pessoa (acréscimo da Fase 1b).
+fn openbot_call(name: &str) -> Value {
+    json!({ "tool_name": "mcp__openbot__tool_call",
+            "tool_input": { "name": name, "arguments": { "title": "SEGREDO-123" } } })
+}
+
+async fn pending(t: &Api, id: &str) -> Vec<(String, bool)> {
+    let s = t.session(id).await.expect("sessão deveria aparecer");
+    s["pending_requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["tool_name"].as_str().unwrap().into(), r["question"].as_bool().unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn y06_openbot_cards_need_the_person_at_once() {
+    let t = Api::new();
+    let cards = [
+        "mcp__openbot__acknowledge_request",
+        "mcp__openbot__ask_ui",
+        "mcp__openbot__ask_user",
+        "mcp__openbot__request_api_key",
+        "mcp__openbot__request_location",
+        "mcp__openbot__send_gmail_draft",
+        "mcp__openbot_browser__request_link_payment",
+        "mcp__openbot_browser__request_takeover",
+        "mcp__openbot_browser__request_vault_item",
+    ];
+    for (i, card) in cards.iter().enumerate() {
+        let id = format!("direct-{i}");
+        t.hook("PermissionRequest", &id, tool(card)).await;
+        assert_eq!(pending(&t, &id).await, [(card.to_string(), true)]);
+    }
+    for (i, name) in ["openbot.ask_ui", "mcp__openbot__request_api_key", "openbot_browser.request_takeover"]
+        .iter()
+        .enumerate()
+    {
+        let id = format!("indirect-{i}");
+        t.hook("PermissionRequest", &id, openbot_call(name)).await;
+        let found = pending(&t, &id).await;
+        assert_eq!(found.len(), 1, "{name}");
+        assert!(found[0].1 && cards.contains(&found[0].0.as_str()), "{name}: {found:?}");
+    }
+}
+
+#[tokio::test]
+async fn y07_ordinary_openbot_tools_do_not_ask_for_the_person() {
+    let t = Api::new();
+    for (i, extra) in [
+        tool("mcp__openbot__start_task"),
+        tool("mcp__openbot__send_message"),
+        openbot_call("openbot.start_task"),
+        openbot_call("openbot.ask_ui_history"),
+        openbot_call("other.ask_ui"),
+        tool("mcp__openbot__tool_call"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("s{i}");
+        t.hook("PermissionRequest", &id, extra).await;
+        assert!(pending(&t, &id).await.is_empty(), "caso {i}");
+    }
+}
+
+#[tokio::test]
+async fn y08_an_answered_card_leaves_and_another_tool_call_does_not_close_it() {
+    let t = Api::new();
+    let card = openbot_call("openbot.ask_ui");
+
+    t.hook("PermissionRequest", "a", card.clone()).await;
+    t.hook("PostToolUse", "a", openbot_call("openbot.start_task")).await;
+    t.hook("PostToolBatch", "a", json!({ "tool_calls": [openbot_call("openbot.send_message")] })).await;
+    assert_eq!(pending(&t, "a").await.len(), 1);
+    t.hook("PostToolUse", "a", card.clone()).await;
+    assert!(pending(&t, "a").await.is_empty());
+
+    t.hook("PermissionRequest", "b", card.clone()).await;
+    t.hook("PostToolBatch", "b", json!({ "tool_calls": [card.clone()] })).await;
+    assert!(pending(&t, "b").await.is_empty());
+
+    t.hook("PermissionRequest", "c", tool("mcp__openbot__request_api_key")).await;
+    t.hook("PostToolUseFailure", "c", tool("mcp__openbot__request_api_key")).await;
+    assert!(pending(&t, "c").await.is_empty());
+}
+
+#[tokio::test]
+async fn y09_nothing_from_a_card_input_is_kept() {
+    let t = Api::new();
+    t.hook("PermissionRequest", "a", openbot_call("openbot.ask_ui")).await;
+    assert!(t.hashes.lock().await.is_empty());
+    t.hook("PostToolUse", "a", openbot_call("openbot.ask_ui")).await;
+    for (table, col) in t.columns() {
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE CAST({col} AS TEXT) LIKE '%SEGREDO%'");
+        assert_eq!(t.count(&sql), 0, "{table}.{col}");
+    }
+}

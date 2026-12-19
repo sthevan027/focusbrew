@@ -196,6 +196,8 @@ pub struct RequestSnapshot {
     pub tool_name: String,
     pub created_at: String,
     pub pending_ms: u64,
+    /// The person is being asked something, not only for permission
+    pub question: bool,
 }
 
 // Saída de /api/ai/report
