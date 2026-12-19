@@ -13,6 +13,10 @@ export const pt = {
     videoLabel: "Vídeo de 27 segundos mostrando o FocusBrew em uso: a barra no topo da tela, o painel de tarefas, o play com a linha de progresso, os PRs e issues do GitHub virando tarefa, a nota rápida com Ctrl+Alt+N e a grade de atividade, com narração em português",
     videoCaption: "● Veja o FocusBrew em ação (0:27) · com som",
   },
+  problem: {
+    title: "Pare de se perder entre abas, tarefas e PRs.",
+    subtitle: "Tudo o que você precisa acompanhar, em um só lugar.",
+  },
   how: {
     title: "Como funciona",
     subtitle: "Menos abas. Mais tarefa feita.",

@@ -71,6 +71,11 @@ h1 { margin-top: 20px; font-size: clamp(38px, 9vw, 60px); font-weight: 600; line
 .stage-video { display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--bg); }
 .stage-cap { padding: 10px 16px; border-top: 1px solid var(--border); }
 
+/* problem */
+.problem { padding: 56px 0 40px; }
+.problem h2 { font-size: clamp(28px, 7vw, 42px); line-height: 1.2; }
+.problem .lead { max-width: 48rem; }
+
 /* features */
 .cards-3 { margin-top: 40px; display: grid; gap: 20px; }
 .cards-3 .card { padding: 24px; }

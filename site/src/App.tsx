@@ -1,5 +1,6 @@
 import { Header } from "./components/Header";
 import { Hero } from "./components/Hero";
+import { Problem } from "./components/Problem";
 import { Features } from "./components/Features";
 import { Panel } from "./components/Panel";
 import { Privacy } from "./components/Privacy";
@@ -16,6 +17,7 @@ export default function App() {
       <Header release={list?.[0]} />
       <main>
         <Hero release={list?.[0]} />
+        <Problem />
         <Features />
         <Panel />
         <Privacy />
