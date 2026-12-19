@@ -1,18 +1,42 @@
 import { pt } from "../content/pt";
 
 export function Features() {
+  const featured = [0, 1, 2]; // Tarefas, Widget, GitHub
+  const secondary = [3, 4, 5]; // Notas, Player, Temas
+
   return (
     <section id="como" className="container section">
       <h2>{pt.how.title}</h2>
       <p className="muted mt-sm">{pt.how.subtitle}</p>
-      <div className="cards-3">
-        {pt.how.cards.map((c) => (
-          <article key={c.title} className="card">
-            <div className="shot"><img src={c.img} alt={c.alt} loading="lazy" /></div>
-            <h3>{c.title}</h3>
-            <p className="muted small">{c.text}</p>
-          </article>
-        ))}
+
+      {/* Featured resources grid (3 columns with larger images) */}
+      <div className="cards-featured">
+        {featured.map((i) => {
+          const c = pt.how.cards[i];
+          return (
+            <article key={c.title} className="card card-featured">
+              <div className="shot-featured"><img src={c.img} alt={c.alt} loading="lazy" /></div>
+              <h3>{c.title}</h3>
+              <p className="muted small">{c.text}</p>
+            </article>
+          );
+        })}
+      </div>
+
+      {/* Secondary resources grid (3 columns with smaller images) */}
+      <div className="cards-secondary">
+        {secondary.map((i) => {
+          const c = pt.how.cards[i];
+          return (
+            <article key={c.title} className="card card-secondary">
+              <div className={`shot-secondary ${c.img.includes("tema") ? "shot-secondary-crop" : ""}`}>
+                <img src={c.img} alt={c.alt} loading="lazy" />
+              </div>
+              <h3>{c.title}</h3>
+              <p className="muted small">{c.text}</p>
+            </article>
+          );
+        })}
       </div>
     </section>
   );

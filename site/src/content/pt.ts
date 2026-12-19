@@ -63,9 +63,7 @@ export const pt = {
     title: "O painel",
     subtitle: "Planejar o dia, ver o resumo, acompanhar o GitHub — tudo num lugar só.",
     shots: [
-      { title: "Planejar", img: "media/painel-planejar.png", alt: "Aba Tarefas do painel, planejando o dia seguinte" },
       { title: "Resumo do dia", img: "media/painel-resumo.png", alt: "Aba Resumo do painel, com tarefas concluídas e tempo do dia" },
-      { title: "GitHub", img: "media/painel-github.png", alt: "Aba GitHub do painel, com PRs e issues" },
     ],
   },
   activity: {
