@@ -121,6 +121,10 @@ h1 { margin-top: 20px; font-size: clamp(38px, 9vw, 60px); font-weight: 600; line
 .step .small { margin-top: 4px; }
 .step-n { flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: flex; align-items: center; justify-content: center; font-size: 14px; }
 .smartscreen { margin-top: 20px; padding: 20px; border-radius: 12px; background: color-mix(in oklab, var(--accent) 88%, #000); color: var(--on-accent); }
+.cert-details { padding: 12px; border-radius: 8px; background: color-mix(in oklab, var(--surface) 50%, transparent); border: 1px solid var(--border); }
+.cert-details summary { cursor: pointer; color: var(--accent); font-weight: 500; }
+.cert-details summary:hover { text-decoration: underline; }
+.cert-details[open] summary { margin-bottom: 12px; }
 .smart-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
 .smartscreen .small { opacity: .92; margin-bottom: 12px; }
 .smart-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
