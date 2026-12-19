@@ -105,10 +105,6 @@ pub struct AiSession {
     pub last_event_at: String,
     pub created_at: String,
     pub updated_at: String,
-    #[serde(default)]
-    pub ai_elapsed_ms: u64,
-    #[serde(default)]
-    pub ai_waiting_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

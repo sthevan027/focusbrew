@@ -121,7 +121,6 @@ impl Storage {
         Ok(())
     }
 
-    /// Add ai_elapsed_ms and ai_waiting_ms columns to ai_sessions if missing
     pub fn write_activity(&self, record: &ActivityRecord) -> Result<(), String> {
         self.db
             .execute(
@@ -283,8 +282,6 @@ impl Storage {
                         last_event_at: row.get(5)?,
                         created_at: row.get(6)?,
                         updated_at: row.get(7)?,
-                        ai_elapsed_ms: 0,
-                        ai_waiting_ms: 0,
                     })
                 },
             )
@@ -313,8 +310,6 @@ impl Storage {
                     last_event_at: row.get(5)?,
                     created_at: row.get(6)?,
                     updated_at: row.get(7)?,
-                    ai_elapsed_ms: 0,
-                    ai_waiting_ms: 0,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
@@ -414,110 +409,6 @@ impl Storage {
             results.push(row.map_err(|e| format!("Row mapping failed: {e}"))?);
         }
         Ok(results)
-    }
-
-    /// Calculate time spent with pending requests (waiting_you state)
-    pub fn calculate_ai_waiting_ms(&self, session_id: &str) -> Result<u64, String> {
-        // Get all requests (pending and cleaned) to calculate historical waiting time
-        let mut stmt = self
-            .db
-            .prepare(
-                "SELECT created_at, cleaned_at FROM ai_requests WHERE session_id = ?1",
-            )
-            .map_err(|e| format!("Failed to prepare query: {e}"))?;
-
-        let all_requests: Vec<(String, String)> = stmt
-            .query_map(params![session_id], |row| {
-                let created_at: String = row.get(0)?;
-                let cleaned_at: Option<String> = row.get(1)?;
-                Ok((created_at, cleaned_at.unwrap_or_else(|| fmt_ts(chrono::Utc::now()))))
-            })
-            .map_err(|e| format!("Query failed: {e}"))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Row mapping failed: {e}"))?;
-
-        // Calculate union of all waiting periods
-        let mut waiting_ms: u64 = 0;
-
-        for (created_at, end_at) in all_requests {
-            if let (Ok(created), Ok(ended)) = (
-                chrono::DateTime::parse_from_rfc3339(&created_at).map(|dt| dt.with_timezone(&chrono::Utc)),
-                chrono::DateTime::parse_from_rfc3339(&end_at).map(|dt| dt.with_timezone(&chrono::Utc)),
-            ) {
-                // Waiting starts 1 second after request creation
-                let wait_start = created + Duration::seconds(1);
-
-                // Calculate duration from wait_start to when it was cleaned/now
-                if ended > wait_start {
-                    let duration = ended.signed_duration_since(wait_start);
-                    waiting_ms += duration.num_milliseconds().max(0) as u64;
-                }
-            }
-        }
-
-        Ok(waiting_ms)
-    }
-
-    /// Calculate work intervals based on events (not spans).
-    /// Each interval between events is capped at 30 min, waiting time is subtracted.
-    pub fn calculate_work_intervals(
-        &self,
-        session_id: &str,
-        from: chrono::DateTime<chrono::Utc>,
-        to: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, String> {
-        let events = self.get_ai_events(session_id)?;
-        if events.is_empty() {
-            return Ok(0);
-        }
-
-        // Parse all event times and sort chronologically (events are returned DESC from DB)
-        let mut event_times: Vec<chrono::DateTime<chrono::Utc>> = Vec::new();
-        for event in &events {
-            if let Ok(et) = chrono::DateTime::parse_from_rfc3339(&event.created_at)
-                .map(|dt| dt.with_timezone(&chrono::Utc)) {
-                event_times.push(et);
-            }
-        }
-        event_times.sort();
-
-        // Create intervals between consecutive events, capped at 30 min
-        let mut intervals: Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = Vec::new();
-        for i in 0..event_times.len() {
-            let start = event_times[i];
-            let end = if i + 1 < event_times.len() {
-                event_times[i + 1]
-            } else {
-                // For last interval, use min(now, to) to respect report period
-                chrono::Utc::now().min(to)
-            };
-
-            let mut duration = end.signed_duration_since(start);
-            let max_duration = chrono::Duration::minutes(30);
-
-            // Cap at 30 min
-            if duration > max_duration {
-                duration = max_duration;
-            }
-
-            let interval_end = start + duration;
-            intervals.push((start, interval_end));
-        }
-
-        // Calculate total working time in [from, to], subtract waiting
-        let mut total_ms: u64 = 0;
-        for (start, end) in intervals {
-            if start < to && end > from {
-                let overlap_start = start.max(from);
-                let overlap_end = end.min(to);
-                let overlap_duration = overlap_end.signed_duration_since(overlap_start);
-                total_ms += overlap_duration.num_milliseconds().max(0) as u64;
-            }
-        }
-
-        // Subtract waiting time (also clipped to [from, to])
-        let waiting_ms = self.calculate_ai_waiting_ms_in_range(session_id, from, to)?;
-        Ok(total_ms.saturating_sub(waiting_ms))
     }
 
     /// Get work intervals AFTER subtracting waiting time (for union across sessions)
@@ -927,8 +818,6 @@ impl Storage {
                     last_event_at: row.get(5)?,
                     created_at: row.get(6)?,
                     updated_at: row.get(7)?,
-                    ai_elapsed_ms: 0,
-                    ai_waiting_ms: 0,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
@@ -954,6 +843,20 @@ impl Storage {
                 params![cutoff_str]
             )
             .map_err(|e| format!("Failed to cleanup ai_sessions: {e}"))?;
+        Ok(())
+    }
+
+    pub fn drop_ai_tables(&self) -> Result<(), String> {
+        self.db.execute("BEGIN", [])
+            .map_err(|e| format!("Failed to begin transaction: {e}"))?;
+
+        for table in &["ai_events", "ai_requests", "ai_work_spans", "ai_sessions"] {
+            self.db.execute(&format!("DROP TABLE IF EXISTS {}", table), [])
+                .map_err(|e| format!("Failed to drop {}: {e}", table))?;
+        }
+
+        self.db.execute("COMMIT", [])
+            .map_err(|e| format!("Failed to commit transaction: {e}"))?;
         Ok(())
     }
 }
