@@ -163,7 +163,7 @@ pub struct HookPayload {
     #[serde(default, deserialize_with = "readable_calls")]
     pub tool_calls: Option<Vec<ToolCall>>,
     /// Only in the events of a subagent
-    #[serde(default)]
+    #[serde(default, deserialize_with = "agent_name")]
     pub agent_id: Option<String>,
     /// Only in Stop and SubagentStop: ids of the background tasks still alive. Nothing else
     /// of each task is read.
@@ -171,26 +171,39 @@ pub struct HookPayload {
     pub background_tasks: Option<Vec<String>>,
 }
 
-/// An unexpected shape counts as no list: it must not drop the event
+/// Text is expected. Any other value still marks a subagent, so it is kept as written
+fn agent_name<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(name) => Some(name),
+        other => Some(other.to_string()),
+    })
+}
+
+/// An unexpected shape counts as no list: it must not drop the event. That includes a list
+/// with an item without a text id, which could be the subagent that is waiting
 fn task_ids<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_array().map(|tasks| {
-        tasks.iter().filter_map(|task| task.get("id")?.as_str().map(String::from)).collect()
+    Ok(value.as_array().and_then(|tasks| {
+        tasks.iter().map(|task| task.get("id")?.as_str().map(String::from)).collect()
     }))
 }
 
-/// One unreadable item must not drop the whole batch
+/// Neither one unreadable item nor another shape of list must drop the event
 fn readable_calls<'de, D>(deserializer: D) -> Result<Option<Vec<ToolCall>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let items = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?;
-    Ok(items.map(|items| {
-        items.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect()
-    }))
+    let serde_json::Value::Array(items) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    Ok(Some(items.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect()))
 }
 
 #[derive(Debug, Deserialize)]
