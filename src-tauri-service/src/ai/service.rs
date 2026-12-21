@@ -4,11 +4,155 @@ use super::models::*;
 use crate::storage::Storage;
 use chrono::Utc;
 use tokio::sync::Mutex;
-use super::utils::generate_uuid;
+use super::utils::{generate_uuid, hash_request};
+
+/// OpenBot cards that stop the agent until the person answers, by exact name. Each one was
+/// checked against the tool description. Tools that wait only sometimes are left out, and so
+/// is every other `mcp__openbot__*` tool.
+const OPENBOT_CARDS: [&str; 9] = [
+    "mcp__openbot__acknowledge_request",
+    "mcp__openbot__ask_ui",
+    "mcp__openbot__ask_user",
+    "mcp__openbot__request_api_key",
+    "mcp__openbot__request_location",
+    "mcp__openbot__send_gmail_draft",
+    "mcp__openbot_browser__request_link_payment",
+    "mcp__openbot_browser__request_takeover",
+    "mcp__openbot_browser__request_vault_item",
+];
+
+/// Requests that the widget shows as a question
+pub fn is_question(tool: &str) -> bool {
+    tool == "AskUserQuestion" || OPENBOT_CARDS.contains(&tool)
+}
+
+/// Tools that only finish after the person answers. Claude may add the answer to their
+/// input, so their requests are matched by name instead of by input.
+fn needs_person(tool: &str) -> bool {
+    tool == "ExitPlanMode" || is_question(tool)
+}
+
+/// OpenBot can also open a card through `tool_call`: answer with the card's own name then.
+/// Only the `name` field of the input is read, and nothing of the input is kept.
+fn called_tool<'a>(tool: &'a str, input: Option<&serde_json::Value>) -> &'a str {
+    if tool != "mcp__openbot__tool_call" {
+        return tool;
+    }
+    let Some(name) = input.and_then(|v| v.get("name")).and_then(|v| v.as_str()) else {
+        return tool;
+    };
+    // `name` comes as "openbot.ask_ui" or as "mcp__openbot__ask_ui"
+    let full = match name.split_once('.') {
+        Some((server, short)) => format!("mcp__{server}__{short}"),
+        None => name.to_string(),
+    };
+    OPENBOT_CARDS.into_iter().find(|card| *card == full).unwrap_or(tool)
+}
+
+fn ensure_span(storage: &Storage, session_id: &str) -> Result<(), String> {
+    if storage.get_ai_work_spans(session_id)?.is_empty() {
+        storage.create_ai_work_span(&generate_uuid(), session_id)?;
+    }
+    Ok(())
+}
+
+/// Who asked for each request: `None` is the main agent, `Some` is a subagent. A request that
+/// is not here was asked before the service restarted. In memory only.
+pub type RequestAgents = Arc<Mutex<HashMap<String, Option<String>>>>;
+
+/// Close the pending request that this finished tool call answers: the oldest one with the
+/// same input. With `or_unknown_input`, when none has it, the oldest one of this tool whose input
+/// is not in memory: it was asked before the service restarted. An agent only answers its own
+/// requests and the ones from before a restart.
+fn close_request(
+    storage: &Storage,
+    hashes: &mut HashMap<String, String>,
+    agents: &mut HashMap<String, Option<String>>,
+    session_id: &str,
+    agent: Option<&str>,
+    tool: &str,
+    input: Option<&serde_json::Value>,
+    or_unknown_input: bool,
+) -> Result<(), String> {
+    let input_hash = input.map(|v| hash_request(&v.to_string()));
+    let pending = storage.get_pending_ai_requests(session_id)?;
+    let same_tool = || pending.iter().filter(|r| r.tool_name == tool);
+    let owner = |id: &str| agents.get(id).map(Option::as_deref);
+    let mine = |id: &str| owner(id) == Some(agent);
+    let unknown = |id: &str| owner(id).is_none();
+    let found = if needs_person(tool) {
+        same_tool()
+            .find(|r| mine(&r.request_id))
+            .or_else(|| same_tool().find(|r| unknown(&r.request_id)))
+    } else {
+        same_tool()
+            .find(|r| {
+                mine(&r.request_id)
+                    && input_hash.is_some()
+                    && hashes.get(&r.request_id) == input_hash.as_ref()
+            })
+            .or_else(|| {
+                same_tool().find(|r| {
+                    or_unknown_input
+                        && !hashes.contains_key(&r.request_id)
+                        && (mine(&r.request_id) || unknown(&r.request_id))
+                })
+            })
+    };
+    if let Some(request) = found {
+        storage.clean_ai_request(&request.request_id)?;
+        hashes.remove(&request.request_id);
+        agents.remove(&request.request_id);
+
+        // The notification does not say which call has the dialog, and calls that Claude
+        // approves by itself are pending too, so the one shown may not be it. When it
+        // finishes, the next call that already existed takes its place: the alert may
+        // outlast the dialog, but never leaves while it is open.
+        if let Some(shown_at) = request.confirmed_at.as_ref().filter(|_| !needs_person(tool)) {
+            let next = pending.iter().find(|r| {
+                r.request_id != request.request_id
+                    && r.confirmed_at.is_none()
+                    && r.created_at <= *shown_at
+            });
+            if let Some(next) = next {
+                storage.confirm_ai_request(&next.request_id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Close the pending requests of the session that `closes` picks by who asked. It gets `None`
+/// for the main agent and for requests from before a restart.
+fn close_requests(
+    storage: &Storage,
+    hashes: &mut HashMap<String, String>,
+    agents: &mut HashMap<String, Option<String>>,
+    session_id: &str,
+    closes: impl Fn(Option<&str>) -> bool,
+) -> Result<(), String> {
+    for request in storage.get_pending_ai_requests(session_id)? {
+        if closes(agents.get(&request.request_id).and_then(Option::as_deref)) {
+            storage.clean_ai_request(&request.request_id)?;
+            hashes.remove(&request.request_id);
+            agents.remove(&request.request_id);
+        }
+    }
+    Ok(())
+}
+
+fn close_open_span(storage: &Storage, session_id: &str) {
+    if let Ok(spans) = storage.get_ai_work_spans(session_id) {
+        if let Some(span) = spans.iter().find(|s| s.end_at.is_none()) {
+            let _ = storage.end_ai_work_span(&span.span_id);
+        }
+    }
+}
 
 pub struct AiService {
     storage: Arc<Mutex<Storage>>,
     input_hashes: Arc<Mutex<HashMap<String, String>>>,
+    request_agents: RequestAgents,
 }
 
 impl AiService {
@@ -16,7 +160,14 @@ impl AiService {
         AiService {
             storage,
             input_hashes,
+            request_agents: RequestAgents::default(),
         }
+    }
+
+    /// Share who asked for each request between hook calls
+    pub fn with_request_agents(mut self, request_agents: RequestAgents) -> Self {
+        self.request_agents = request_agents;
+        self
     }
 
     /// Process incoming hook event
@@ -26,281 +177,134 @@ impl AiService {
     ) -> Result<(), String> {
         let session_id = payload.session_id.as_ref().ok_or("Missing session_id")?;
         let cwd = payload.cwd.as_ref().ok_or("Missing cwd")?;
-        let event_name = &payload.hook_event_name;
+        let event_name = payload.hook_event_name.as_str();
+        let tool_name = payload.tool_name.as_deref();
 
+        let agent = payload.agent_id.as_deref();
+
+        // Lock order: hashes, agents, then storage. Nothing below awaits.
+        let mut hashes = self.input_hashes.lock().await;
+        let mut agents = self.request_agents.lock().await;
         let storage = self.storage.lock().await;
         let event_id = generate_uuid();
         let now = Utc::now();
 
-        // Ensure session exists for all known events (except UserPromptSubmit which creates it)
-        if event_name != "UserPromptSubmit"
-            && storage.get_ai_session(session_id).is_err() {
-            storage.upsert_ai_session(session_id, cwd, "working")?;
+        if storage.get_ai_session(session_id).is_err() {
+            match event_name {
+                // A notification alone (ex.: idle reminder) must not invent a working session.
+                "Notification" => return Ok(()),
+                "UserPromptSubmit" => {}
+                _ => storage.upsert_ai_session(session_id, cwd, "working")?,
+            }
         }
 
-        match event_name.as_str() {
+        match event_name {
             "UserPromptSubmit" => {
-                // Create or update session with "working" state, zero out ended_at
                 storage.upsert_ai_session(session_id, cwd, "working")?;
                 storage.reset_session_ended_at(session_id)?;
 
-                // Close any previously open span (new prompt interrupts the previous one)
-                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
-                    if let Some(span) = spans.iter().find(|s| s.end_at.is_none()) {
-                        let _ = storage.end_ai_work_span(&span.span_id);
-                    }
-                }
+                // A new prompt closes whatever the previous turn left open
+                close_open_span(&storage, session_id);
+                storage.create_ai_work_span(&generate_uuid(), session_id)?;
 
-                // Open a new work span
-                let span_id = generate_uuid();
-                storage.create_ai_work_span(&span_id, session_id)?;
-
-                // Record event (privacy: don't record prompt)
-                storage.create_ai_event(
-                    &event_id,
-                    session_id,
-                    "UserPromptSubmit",
-                    None,
-                    None,
-                )?;
-
-                // Clear any previous pending requests (new prompt = fresh start)
-                // Remove hashes from memory for all requests being cleared
-                if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
-                    let mut hashes = self.input_hashes.lock().await;
-                    for req in requests {
-                        hashes.remove(&req.request_id);
-                    }
-                }
-                storage.clean_all_ai_requests(session_id)?;
+                // Privacy: the prompt is never recorded
+                storage.create_ai_event(&event_id, session_id, event_name, None, None)?;
+                // The dialog of a background subagent stays: Claude also sends this by itself
+                // when one of them ends, with another still waiting
+                close_requests(&storage, &mut hashes, &mut agents, session_id, |owner| owner.is_none())?;
             }
 
             "PostToolUse" => {
-                // Keep state as working, record tool name
-                let tool_name = payload.tool_name.as_deref();
+                ensure_span(&storage, session_id)?;
+                storage.create_ai_event(&event_id, session_id, event_name, tool_name, None)?;
 
-                // If this is the first event for this session, create a span
-                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
-                    if spans.is_empty() {
-                        let span_id = generate_uuid();
-                        storage.create_ai_work_span(&span_id, session_id)?;
-                    }
-                }
-
-                storage.create_ai_event(
-                    &event_id,
-                    session_id,
-                    "PostToolUse",
-                    tool_name,
-                    None,
-                )?;
-
-                // Update last_tool and state
-                if tool_name.is_some() {
-                    storage.upsert_ai_session(session_id, cwd, "working")?;
-                }
-
-                // If there's a matching pending request with same input hash, clean it
                 if let Some(tool) = tool_name {
-                    if let Ok(tool_input_json) = payload.tool_input.as_ref()
-                        .ok_or("Missing tool_input")
-                        .map(|v| v.to_string()) {
-                        let input_hash = super::utils::hash_request(&tool_input_json);
-                        let hashes = self.input_hashes.lock().await;
-
-                        if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
-                            for req in requests {
-                                if req.tool_name == tool && hashes.get(&req.request_id).map(|h| h.as_str()) == Some(&input_hash) {
-                                    let request_id = req.request_id.clone();
-                                    drop(hashes);
-                                    storage.clean_ai_request(&request_id)?;
-                                    // Remove hash from memory
-                                    let mut hashes = self.input_hashes.lock().await;
-                                    hashes.remove(&request_id);
-                                    break;
-                                }
-                            }
-                        }
-                    }
+                    storage.upsert_ai_session(session_id, cwd, "working")?;
+                    let input = payload.tool_input.as_ref();
+                    let tool = called_tool(tool, input);
+                    close_request(&storage, &mut hashes, &mut agents, session_id, agent, tool, input, true)?;
                 }
             }
 
             "PostToolUseFailure" => {
-                // If this is the first event for this session, create a span
-                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
-                    if spans.is_empty() {
-                        let span_id = generate_uuid();
-                        storage.create_ai_work_span(&span_id, session_id)?;
-                    }
+                ensure_span(&storage, session_id)?;
+                // Generic error type only, never tool input or output
+                storage.create_ai_event(&event_id, session_id, event_name, None, Some("error"))?;
+
+                if let Some(tool) = tool_name {
+                    let input = payload.tool_input.as_ref();
+                    let tool = called_tool(tool, input);
+                    close_request(&storage, &mut hashes, &mut agents, session_id, agent, tool, input, true)?;
                 }
+            }
 
-                // Keep state as working, record error type (generic only, no tool_input text)
-                let error_type = Some("error");
-
-                storage.create_ai_event(
-                    &event_id,
-                    session_id,
-                    "PostToolUseFailure",
-                    None,
-                    error_type,
-                )?;
-
-                // Also try to clean matching pending request
-                if let Some(tool) = payload.tool_name.as_deref() {
-                    if let Ok(tool_input_json) = payload.tool_input.as_ref()
-                        .ok_or("Missing tool_input")
-                        .map(|v| v.to_string()) {
-                        let input_hash = super::utils::hash_request(&tool_input_json);
-                        let hashes = self.input_hashes.lock().await;
-
-                        if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
-                            for req in requests {
-                                if req.tool_name == tool && hashes.get(&req.request_id).map(|h| h.as_str()) == Some(&input_hash) {
-                                    let request_id = req.request_id.clone();
-                                    drop(hashes);
-                                    storage.clean_ai_request(&request_id)?;
-                                    // Remove hash from memory
-                                    let mut hashes = self.input_hashes.lock().await;
-                                    hashes.remove(&request_id);
-                                    break;
-                                }
-                            }
-                        }
-                    }
+            // Sent when a group of tool calls is resolved, including calls the person denied
+            // with a note. It is the only signal for that case.
+            "PostToolBatch" => {
+                for call in payload.tool_calls.iter().flatten() {
+                    let input = call.tool_input.as_ref();
+                    let tool = called_tool(&call.tool_name, input);
+                    // The batch repeats calls already closed above, so only an exact match
+                    close_request(&storage, &mut hashes, &mut agents, session_id, agent, tool, input, false)?;
                 }
             }
 
             "PermissionRequest" => {
-                // If this is the first event for this session, create a span
-                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
-                    if spans.is_empty() {
-                        let span_id = generate_uuid();
-                        storage.create_ai_work_span(&span_id, session_id)?;
-                    }
-                }
-
-                // Create pending request, state will become waiting_you after 1 second
+                ensure_span(&storage, session_id)?;
                 let request_id = generate_uuid();
-                let tool_name = payload.tool_name.as_deref().unwrap_or("unknown");
+                let tool_name = called_tool(tool_name.unwrap_or("unknown"), payload.tool_input.as_ref());
 
-                // Store input hash in memory (never in database for privacy)
-                if let Ok(tool_input_json) = payload.tool_input.as_ref()
-                    .ok_or("Missing tool_input")
-                    .map(|v| v.to_string()) {
-                    let input_hash = super::utils::hash_request(&tool_input_json);
-                    let mut hashes = self.input_hashes.lock().await;
+                // Input hash lives in memory only, never in the database. Requests that are
+                // matched by name need none.
+                if let Some(input) = payload.tool_input.as_ref().filter(|_| !needs_person(tool_name)) {
+                    let input_hash = hash_request(&input.to_string());
                     hashes.insert(request_id.clone(), input_hash);
                 }
 
                 storage.create_ai_request(&request_id, session_id, tool_name)?;
-
-                storage.create_ai_event(
-                    &event_id,
-                    session_id,
-                    "PermissionRequest",
-                    Some(tool_name),
-                    None,
-                )?;
-
-                // Note: state transition to waiting_you happens after 1s delay (handled elsewhere)
-            }
-
-            "Stop" => {
-                // End session with "done" state
-                storage.update_ai_session_state(session_id, "done", Some(now))?;
-
-                // Close any open work span
-                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
-                    if let Some(span) = spans.iter().find(|s| s.end_at.is_none()) {
-                        let _ = storage.end_ai_work_span(&span.span_id);
-                    }
+                agents.insert(request_id.clone(), agent.map(String::from));
+                // Claude also sends this for calls the host approves by itself, so only tools
+                // that always wait for the person count right away. The others wait for the
+                // permission_prompt notification.
+                if needs_person(tool_name) {
+                    storage.confirm_ai_request(&request_id)?;
                 }
-
-                storage.create_ai_event(
-                    &event_id,
-                    session_id,
-                    "Stop",
-                    None,
-                    None,
-                )?;
-
-                // Clean pending requests and remove hashes from memory
-                if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
-                    let mut hashes = self.input_hashes.lock().await;
-                    for req in requests {
-                        hashes.remove(&req.request_id);
-                    }
-                }
-                storage.clean_all_ai_requests(session_id)?;
-            }
-
-            "StopFailure" => {
-                // End session with "error" state
-                storage.update_ai_session_state(session_id, "error", Some(now))?;
-
-                // Close any open work span
-                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
-                    if let Some(span) = spans.iter().find(|s| s.end_at.is_none()) {
-                        let _ = storage.end_ai_work_span(&span.span_id);
-                    }
-                }
-
-                storage.create_ai_event(
-                    &event_id,
-                    session_id,
-                    "StopFailure",
-                    None,
-                    None,
-                )?;
-
-                // Clean pending requests and remove hashes from memory
-                if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
-                    let mut hashes = self.input_hashes.lock().await;
-                    for req in requests {
-                        hashes.remove(&req.request_id);
-                    }
-                }
-                storage.clean_all_ai_requests(session_id)?;
-            }
-
-            "SessionEnd" => {
-                // Final state: stopped
-                storage.update_ai_session_state(session_id, "stopped", Some(now))?;
-
-                // Close any open work span
-                if let Ok(spans) = storage.get_ai_work_spans(session_id) {
-                    if let Some(span) = spans.iter().find(|s| s.end_at.is_none()) {
-                        let _ = storage.end_ai_work_span(&span.span_id);
-                    }
-                }
-
-                storage.create_ai_event(
-                    &event_id,
-                    session_id,
-                    "SessionEnd",
-                    None,
-                    None,
-                )?;
-
-                // Clean all pending requests and remove hashes from memory
-                if let Ok(requests) = storage.get_pending_ai_requests(session_id) {
-                    let mut hashes = self.input_hashes.lock().await;
-                    for req in requests {
-                        hashes.remove(&req.request_id);
-                    }
-                }
-                storage.clean_all_ai_requests(session_id)?;
+                storage.create_ai_event(&event_id, session_id, event_name, Some(tool_name), None)?;
             }
 
             "Notification" => {
-                // Just log, don't change state
-                storage.create_ai_event(
-                    &event_id,
-                    session_id,
-                    "Notification",
-                    None,
-                    None,
-                )?;
+                if payload.notification_type.as_deref() == Some("permission_prompt") {
+                    let pending = storage.get_pending_ai_requests(session_id)?;
+                    // With a question open, the notification is about the question
+                    if !pending.iter().any(|r| needs_person(&r.tool_name)) {
+                        // Claude shows one dialog at a time, oldest first
+                        if let Some(request) = pending.iter().find(|r| r.confirmed_at.is_none()) {
+                            storage.confirm_ai_request(&request.request_id)?;
+                        }
+                    }
+                }
+                storage.create_ai_event(&event_id, session_id, event_name, None, None)?;
+            }
+
+            "Stop" | "StopFailure" | "SessionEnd" | "Interrupt" => {
+                // Interrupt: the person pressed Esc or denied a dialog, and the turn is over
+                let state = match event_name {
+                    "Stop" => "done",
+                    "StopFailure" => "error",
+                    _ => "stopped",
+                };
+                storage.update_ai_session_state(session_id, state, Some(now))?;
+                close_open_span(&storage, session_id);
+                storage.create_ai_event(&event_id, session_id, event_name, None, None)?;
+                // Background subagents outlive the turn of the main agent. Their dialogs stay
+                // until Stop no longer lists them: a stopped one sends no other signal.
+                let ends_session = matches!(event_name, "SessionEnd" | "Interrupt");
+                close_requests(&storage, &mut hashes, &mut agents, session_id, |owner| match owner {
+                    Some(id) if !ends_session => {
+                        payload.background_tasks.as_ref().is_some_and(|alive| !alive.iter().any(|a| a == id))
+                    }
+                    _ => true,
+                })?;
             }
 
             _ => {
@@ -326,11 +330,13 @@ impl AiService {
         let pending_requests = storage.get_pending_ai_requests(session_id)
             .ok()
             .unwrap_or_default();
-        let has_pending = !pending_requests.is_empty();
+        // A tool that is still running keeps the session alive, seen by the person or not
+        let has_open_call = !pending_requests.is_empty();
+        let has_pending = pending_requests.iter().any(|r| r.confirmed_at.is_some());
 
-        // Find oldest pending request (created_at)
+        // Find oldest visible request (created_at)
         let oldest_request_time = if has_pending {
-            pending_requests.iter().min_by_key(|r| &r.created_at)
+            pending_requests.iter().filter(|r| r.confirmed_at.is_some()).min_by_key(|r| &r.created_at)
                 .and_then(|r| chrono::DateTime::parse_from_rfc3339(&r.created_at)
                     .ok()
                     .map(|dt| dt.with_timezone(&Utc)))
@@ -352,7 +358,7 @@ impl AiService {
             }
 
             // no_signal check (only if not waiting_you and not in a pending state)
-            if !has_pending && elapsed.num_minutes() >= 30 && current_state == "working" {
+            if !has_open_call && elapsed.num_minutes() >= 30 && current_state == "working" {
                 return Ok("no_signal".to_string());
             }
 
@@ -408,6 +414,10 @@ mod tests {
             cwd: Some("/test/path".to_string()),
             tool_name: None,
             tool_input: None,
+            notification_type: None,
+            tool_calls: None,
+            agent_id: None,
+            background_tasks: None,
         };
 
         let result = service.process_hook_event(&payload).await;

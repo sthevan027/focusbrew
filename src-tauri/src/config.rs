@@ -53,6 +53,13 @@ pub struct AppConfig {
     pub shortcut_note: String,
     /// Where a note opens: over the panel or in its own window.
     pub note_placement: NotePlacement,
+    /// Windows notification when a Claude session needs the person. Like the two
+    /// below, it only matters with the AI integration connected.
+    pub ai_notify_needs_you: bool,
+    /// Windows notification when a Claude session finishes or fails.
+    pub ai_notify_done: bool,
+    /// The widget opens by itself when a session needs the person.
+    pub ai_auto_open: bool,
     /// Start focusbrew when Windows starts.
     pub launch_at_login: bool,
     /// A pinned panel closes by itself after this many seconds without any
@@ -179,6 +186,9 @@ impl Default for AppConfig {
             shortcut_panel: DEFAULT_SHORTCUT_PANEL.to_string(),
             shortcut_note: DEFAULT_SHORTCUT_NOTE.to_string(),
             note_placement: NotePlacement::default(),
+            ai_notify_needs_you: true,
+            ai_notify_done: true,
+            ai_auto_open: true,
             launch_at_login: false,
             panel_autoclose_secs: 0,
             activity_tracking_enabled: false,
@@ -439,6 +449,15 @@ mod tests {
         assert!(!AppConfig::default().activity_tracking_enabled);
         assert!(!parse(r##"{"accent_color":"#112233"}"##).activity_tracking_enabled);
         assert!(parse(r##"{"activity_tracking_enabled":true}"##).activity_tracking_enabled);
+    }
+
+    #[test]
+    fn the_ai_notices_and_auto_open_are_on_for_old_files() {
+        for c in [AppConfig::default(), parse(r##"{"accent_color":"#112233"}"##)] {
+            assert!(c.ai_notify_needs_you && c.ai_notify_done && c.ai_auto_open);
+        }
+        let off = parse(r##"{"ai_notify_needs_you":false,"ai_notify_done":false,"ai_auto_open":false}"##);
+        assert!(!off.ai_notify_needs_you && !off.ai_notify_done && !off.ai_auto_open);
     }
 
     #[test]

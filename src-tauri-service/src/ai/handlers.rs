@@ -16,6 +16,10 @@ use super::models::*;
 use super::auth::{validate_bearer_token, KeyScope};
 use super::service::AiService;
 
+/// Tool outputs can be large (files, images), and a refused event would leave its request open.
+/// `tool_response` is not kept, and the key is checked before any byte is read.
+pub const HOOK_BODY_LIMIT: usize = 32 * 1024 * 1024;
+
 #[derive(Debug, Deserialize)]
 pub struct ReportQuery {
     from: String,
@@ -28,12 +32,7 @@ pub async fn post_ai_hook(
     body: Bytes,
 ) -> impl IntoResponse {
     // Note: Bearer token is already validated by middleware (check_hook_auth_before_body)
-    // so we skip duplicate validation here
-
-    // 2. Check body size (1 MB = 1_048_576 bytes) AFTER auth
-    if body.len() > 1_048_576 {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "").into_response();
-    }
+    // so we skip duplicate validation here. The size limit is set on the route.
 
     // 3. Convert to string with tolerant deserialization
     let body_str = match std::str::from_utf8(&body) {
@@ -53,7 +52,8 @@ pub async fn post_ai_hook(
     }
 
     // 6. Process event (non-blocking, handle errors gracefully)
-    let service = AiService::new(state.storage.clone(), state.input_hashes.clone());
+    let service = AiService::new(state.storage.clone(), state.input_hashes.clone())
+        .with_request_agents(state.request_agents.clone());
 
     if service.process_hook_event(&payload).await.is_err() {
         // Log error but don't fail the request (don't block Claude)
@@ -100,8 +100,8 @@ pub async fn get_ai_state(
         let calculated_state = service.calculate_session_state(&session.session_id).await
             .unwrap_or(session.state.clone());
 
-        // Skip sessions in "stopped" state for more than 24 hours
-        if calculated_state == "stopped" || calculated_state == "done" {
+        // Sessions that ended or went silent more than 24 hours ago leave the list
+        if matches!(calculated_state.as_str(), "stopped" | "done" | "no_signal") {
             if let Ok(last_event) = chrono::DateTime::parse_from_rfc3339(&session.last_event_at) {
                 let last_event_utc = last_event.with_timezone(&Utc);
                 let now = Utc::now();
@@ -115,7 +115,7 @@ pub async fn get_ai_state(
         let storage_guard = state.storage.lock().await;
 
         let pending_requests = match storage_guard.get_pending_ai_requests(&session.session_id) {
-            Ok(reqs) => reqs.into_iter().map(|req| {
+            Ok(reqs) => reqs.into_iter().filter(|req| req.confirmed_at.is_some()).map(|req| {
                 let created_at = chrono::DateTime::parse_from_rfc3339(&req.created_at)
                     .ok()
                     .map(|dt| dt.with_timezone(&Utc))
@@ -123,6 +123,7 @@ pub async fn get_ai_state(
                 let pending_ms = Utc::now().signed_duration_since(created_at).num_milliseconds().max(0) as u64;
 
                 RequestSnapshot {
+                    question: super::service::is_question(&req.tool_name),
                     request_id: req.request_id,
                     tool_name: req.tool_name,
                     created_at: req.created_at,
