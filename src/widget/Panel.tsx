@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import type { StateSnapshot } from "../lib/types";
+import type { AiOverview, AiPending } from "../lib/ai";
 import { formatDuration } from "../lib/activity";
 import { remainingSecs } from "../lib/progress";
 import { addDays, dayLabel, tabsFor, tasksForDay } from "../lib/day";
@@ -8,6 +9,8 @@ import type { PanelTab } from "../lib/day";
 import { daySummary } from "../lib/summary";
 import ActivityPanel from "./ActivityPanel";
 import ActivitySummaryWidget from "./ActivitySummaryWidget";
+import AiAlert from "./AiAlert";
+import AiTab from "./AiTab";
 import { AgendaTab } from "./AgendaTab";
 import DaySummaryView from "./DaySummaryView";
 import GithubTab from "./GithubTab";
@@ -25,9 +28,16 @@ interface Props {
   onHold: (hold: boolean) => void;
   /** Opens a new quick note. */
   onNote: () => void;
+  /** Null or disabled: no AI tab. */
+  ai?: AiOverview | null;
+  /** AI requests waiting for the user and not dismissed. */
+  alerts?: AiPending[];
+  onDismissAlert?: (requestId: string) => void;
+  /** Switches to this tab without remembering it (the panel opened by itself). */
+  initialTab?: PanelTab;
 }
 
-const TAB_LABEL: Record<PanelTab, string> = { tasks: "Tarefas", summary: "Resumo", github: "GitHub", agenda: "Agenda", media: "Música" };
+const TAB_LABEL: Record<PanelTab, string> = { tasks: "Tarefas", summary: "Resumo", github: "GitHub", agenda: "Agenda", media: "Música", ai: "IA" };
 
 // The last tab picked is remembered across restarts and across the note window.
 const TAB_KEY = "focusbrew.panelTab";
@@ -43,9 +53,12 @@ function savedTab(): PanelTab {
   return "tasks";
 }
 
-export default function Panel({ state, now, day, onDay, pinned, onTogglePin, onHold, onNote }: Props) {
+export default function Panel({ state, now, day, onDay, pinned, onTogglePin, onHold, onNote, ai, alerts = [], onDismissAlert, initialTab }: Props) {
   const { today } = state;
-  const [wanted, setWanted] = useState<PanelTab>(savedTab);
+  const [wanted, setWanted] = useState<PanelTab>(() => initialTab ?? savedTab());
+  useEffect(() => {
+    if (initialTab) setWanted(initialTab);
+  }, [initialTab]);
   const pickTab = (t: PanelTab) => {
     setWanted(t);
     try {
@@ -64,7 +77,14 @@ export default function Panel({ state, now, day, onDay, pinned, onTogglePin, onH
     flashTimer.current = window.setTimeout(() => setFlashDay(null), 220);
   };
   useEffect(() => () => window.clearTimeout(flashTimer.current), []);
-  const tabs = tabsFor(day, today, Boolean(state.config.github_login), state.config.google_connected, Boolean(state.media));
+  const tabs = tabsFor(
+    day,
+    today,
+    Boolean(state.config.github_login),
+    state.config.google_connected,
+    Boolean(state.media),
+    Boolean(ai?.enabled),
+  );
   const tab = tabs.includes(wanted) ? wanted : tabs[0];
 
   let stats: string;
@@ -144,7 +164,22 @@ export default function Panel({ state, now, day, onDay, pinned, onTogglePin, onH
         </button>
       </header>
 
-      <div className={tab === "media" ? "panel-body media-panel" : "panel-body"}>
+      {alerts.length > 0 && (
+        <AiAlert
+          requests={alerts}
+          onDismiss={(id) => onDismissAlert?.(id)}
+          onShowList={
+            tab === "ai"
+              ? undefined
+              : () => {
+                  onDay(today);
+                  pickTab("ai");
+                }
+          }
+        />
+      )}
+
+      <div className={tab === "media" ? "panel-body media-panel" : tab === "ai" ? "panel-body ai-panel" : "panel-body"}>
         {tab === "tasks" && (
           <TaskList state={state} day={day} now={now} onHold={onHold} onDropDay={setDropDay} onMoved={onMoved} />
         )}
@@ -152,13 +187,14 @@ export default function Panel({ state, now, day, onDay, pinned, onTogglePin, onH
         {tab === "github" && <GithubTab state={state} day={day} />}
         {tab === "agenda" && <AgendaTab state={state} day={day} />}
         {tab === "media" && state.media && <MediaTab media={state.media} />}
+        {tab === "ai" && <AiTab overview={ai ?? null} />}
         {tab === "summary" && state.config.activity_tracking_enabled && (
           <>
             <div className="divider" />
             <ActivitySummaryWidget day={day} />
           </>
         )}
-        {tab !== "summary" && tab !== "media" && (
+        {tab !== "summary" && tab !== "media" && tab !== "ai" && (
           <>
             <div className="divider" />
             <ActivityPanel state={state} selected={day} onSelect={onDay} dropDay={dropDay} flashDay={flashDay} />

@@ -8,6 +8,7 @@ import ActivityReport from "./components/ActivityReport";
 import ActivitySettings from "./components/ActivitySettings";
 import GithubPanel from "./components/GithubPanel";
 import GoogleCalendarPanel from "./components/GoogleCalendarPanel";
+import AiSection from "./settings/AiSection";
 import CaptureSection from "./settings/CaptureSection";
 import FocusSection from "./settings/FocusSection";
 import GeneralSection from "./settings/GeneralSection";
@@ -17,7 +18,7 @@ import { SECTION_ICONS } from "./settings/icons";
 import { useUpdateStatus } from "./settings/useUpdateStatus";
 import "./App.css";
 
-type Section = "focus" | "notes" | "capture" | "notch" | "activity" | "general" | "github" | "google";
+type Section = "focus" | "notes" | "capture" | "notch" | "activity" | "ai" | "general" | "github" | "google";
 
 const SECTIONS: { id: Section; label: string; color: string }[] = [
   { id: "focus", label: "Foco", color: "#ff9f0a" },
@@ -25,6 +26,7 @@ const SECTIONS: { id: Section; label: string; color: string }[] = [
   { id: "capture", label: "Captura por voz", color: "#ffd60a" },
   { id: "notch", label: "Notch", color: "#ff375f" },
   { id: "activity", label: "Atividade", color: "#64d2ff" },
+  { id: "ai", label: "IA", color: "#5e5ce6" },
   { id: "general", label: "Geral", color: "#8e8e93" },
   { id: "github", label: "GitHub", color: "#30d158" },
   { id: "google", label: "Google Agenda", color: "#0a84ff" },
@@ -105,6 +107,7 @@ export default function App() {
             <ActivitySettings />
           </>
         )}
+        {current.id === "ai" && <AiSection config={state.config} set={set} />}
         {current.id === "github" && <GithubPanel state={state} />}
         {current.id === "google" && <GoogleCalendarPanel state={state} />}
       </main>

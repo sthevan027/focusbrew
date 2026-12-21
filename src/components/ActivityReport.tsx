@@ -10,6 +10,8 @@ import {
   type Period,
 } from "../lib/activityReport";
 import { getActivityReport } from "../lib/tauri";
+import { useAiOverview } from "../lib/useAiOverview";
+import AiReport from "./AiReport";
 
 const PERIODS: { id: Period; label: string }[] = [
   { id: "today", label: "Hoje" },
@@ -64,6 +66,10 @@ export default function ActivityReport() {
       cancelled = true;
     };
   }, [period, custom, customValid]);
+
+  // The AI block only shows with the integration on, over the same period.
+  const aiOn = useAiOverview()?.enabled ?? false;
+  const aiRange = aiOn && customValid ? periodRange(period, new Date(), custom) : null;
 
   const apps = useMemo(() => filterSystemProcesses(report?.apps ?? []), [report]);
   const activeTotal = apps.reduce((sum, a) => sum + a.seconds, 0);
@@ -204,6 +210,8 @@ export default function ActivityReport() {
           </table>
         </>
       )}
+
+      {aiRange && <AiReport from={aiRange.from} to={aiRange.to} />}
     </section>
   );
 }
