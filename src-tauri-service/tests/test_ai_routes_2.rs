@@ -42,6 +42,7 @@ impl Api {
     }
 
     fn with_keys(create: bool) -> Self {
+        STARTED.with(|s| s.set(Some(std::time::Instant::now())));
         let file = format!("focusbrew-ai-test-{}.db", generate_uuid());
         let path = std::env::temp_dir().join(file).to_string_lossy().to_string();
         let store = InMemoryKeyStore::new();
@@ -75,6 +76,12 @@ impl Api {
             v[k] = x.clone();
         }
         self.call("POST", "/api/ai/hook", HOOK, v.to_string().into_bytes()).await
+    }
+
+    /// Permissão que o Claude mostrou na tela: o aviso chega segundos depois do pedido.
+    async fn ask(&self, id: &str, extra: Value) {
+        self.hook("PermissionRequest", id, extra).await;
+        self.hook("Notification", id, json!({ "notification_type": "permission_prompt" })).await;
     }
 
     async fn hook(&self, event: &str, id: &str, extra: Value) {
@@ -149,9 +156,16 @@ fn minutes(v: &Value) -> f64 {
     v.as_f64().expect("número em ms") / 60_000.0
 }
 
+thread_local! {
+    /// Quando o teste começou. Cada teste roda na sua própria thread.
+    static STARTED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
 #[track_caller]
 fn near(got: f64, want: f64) {
-    assert!((got - want).abs() < 0.2, "esperado {want} min, veio {got:.1} min");
+    // O tempo real gasto pelo teste também conta como trabalho, e o runner do CI é lento.
+    let real = STARTED.with(|s| s.get()).map_or(0.0, |s| s.elapsed().as_secs_f64() / 60.0);
+    assert!(got > want - 0.2 && got < want + 0.2 + real, "esperado {want} min, veio {got:.1} min");
 }
 
 fn bash(cmd: &str) -> Value {
@@ -192,7 +206,7 @@ async fn x03_waiting_stays_out_of_the_total_with_two_prompts() {
     t.hook("Stop", "a", json!({})).await;
     t.hook("UserPromptSubmit", "a", json!({})).await;
     t.pass(5);
-    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.ask("a", bash("ls")).await;
     t.pass(20);
     t.hook("PostToolUse", "a", bash("ls")).await;
     t.pass(5);
@@ -205,8 +219,8 @@ async fn x04_two_requests_at_once_count_the_wait_once() {
     let t = Api::new();
     t.hook("UserPromptSubmit", "a", json!({})).await;
     t.pass(15);
-    t.hook("PermissionRequest", "a", bash("ls")).await;
-    t.hook("PermissionRequest", "a", bash("rm")).await;
+    t.ask("a", bash("ls")).await;
+    t.ask("a", bash("rm")).await;
     t.pass(10);
     t.hook("PostToolUse", "a", bash("ls")).await;
     t.hook("PostToolUse", "a", bash("rm")).await;
@@ -219,7 +233,7 @@ async fn x04_two_requests_at_once_count_the_wait_once() {
 async fn x05_waiting_outside_the_period_is_not_subtracted() {
     let t = Api::new();
     t.hook("UserPromptSubmit", "a", json!({})).await;
-    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.ask("a", bash("ls")).await;
     t.pass(20);
     t.hook("PostToolUse", "a", bash("ls")).await;
     t.pass(10);

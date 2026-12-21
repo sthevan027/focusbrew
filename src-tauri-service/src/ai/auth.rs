@@ -8,6 +8,9 @@ use super::keystore::KeyStore;
 const HOOK_KEY_NAME: &str = "ai-hook-key";
 const APP_KEY_NAME: &str = "ai-app-key";
 const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+/// Uma chave que não bate relê o cofre, no máximo uma vez neste intervalo: o app
+/// cria chaves novas ao conectar de novo.
+const MISMATCH_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub struct AuthKeys {
@@ -60,41 +63,40 @@ pub async fn validate_bearer_token(
     let token = &auth_header[7..];
 
     // Get the key (either hook or app)
-    let stored_key = match required_scope {
-        KeyScope::Hook => get_or_refresh_key(keys, HOOK_KEY_NAME, &keys.hook_key).await?,
-        KeyScope::App => get_or_refresh_key(keys, APP_KEY_NAME, &keys.app_key).await?,
+    let (key_name, cached) = match required_scope {
+        KeyScope::Hook => (HOOK_KEY_NAME, &keys.hook_key),
+        KeyScope::App => (APP_KEY_NAME, &keys.app_key),
     };
-
-    // Compare tokens in constant time
-    if constant_time_compare(token.as_bytes(), stored_key.as_bytes()) {
-        Ok(())
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
-    }
+    check_key(keys, key_name, cached, token.as_bytes()).await
 }
 
-async fn get_or_refresh_key(
+async fn check_key(
     keys: &AuthKeys,
     key_name: &str,
     cached: &Arc<Mutex<CachedKey>>,
-) -> Result<String, StatusCode> {
+    token: &[u8],
+) -> Result<(), StatusCode> {
     let mut cache = cached.lock().await;
 
-    // Check if cache is still valid
     if let Some(ref value) = cache.value {
-        if cache.last_refresh.elapsed() < KEY_REFRESH_INTERVAL {
-            return Ok(value.clone());
+        let age = cache.last_refresh.elapsed();
+        if age < KEY_REFRESH_INTERVAL {
+            if constant_time_compare(token, value.as_bytes()) {
+                return Ok(());
+            }
+            if age < MISMATCH_REFRESH_INTERVAL {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
         }
     }
 
-    // Refresh from keystore
-    match keys.keystore.get_key(key_name) {
-        Ok(value) => {
-            cache.value = Some(value.clone());
-            cache.last_refresh = Instant::now();
-            Ok(value)
-        }
-        Err(_) => Err(StatusCode::UNAUTHORIZED),  // Key not found or not created
+    // Refresh from keystore; a deleted key is forgotten
+    cache.value = keys.keystore.get_key(key_name).ok();
+    cache.last_refresh = Instant::now();
+    match cache.value {
+        // Compare tokens in constant time
+        Some(ref value) if constant_time_compare(token, value.as_bytes()) => Ok(()),
+        _ => Err(StatusCode::UNAUTHORIZED),
     }
 }
 
@@ -200,5 +202,24 @@ mod tests {
         // Second call should use cache
         let result2 = validate_bearer_token(&headers, &keys, KeyScope::Hook).await;
         assert!(result2.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_replaced_key_is_picked_up_without_waiting_for_the_cache() {
+        let keystore = Arc::new(InMemoryKeyStore::new());
+        keystore.set_key(HOOK_KEY_NAME, "old-key").unwrap();
+        let keys = AuthKeys::new(keystore.clone());
+        let header = |key: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", format!("Bearer {key}").parse().unwrap());
+            headers
+        };
+        assert!(validate_bearer_token(&header("old-key"), &keys, KeyScope::Hook).await.is_ok());
+
+        keystore.set_key(HOOK_KEY_NAME, "new-key").unwrap();
+        tokio::time::sleep(MISMATCH_REFRESH_INTERVAL).await;
+
+        assert!(validate_bearer_token(&header("new-key"), &keys, KeyScope::Hook).await.is_ok());
+        assert!(validate_bearer_token(&header("old-key"), &keys, KeyScope::Hook).await.is_err());
     }
 }

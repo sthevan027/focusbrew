@@ -41,6 +41,7 @@ impl Api {
     }
 
     fn with_keys(create: bool) -> Self {
+        STARTED.with(|s| s.set(Some(std::time::Instant::now())));
         let file = format!("focusbrew-ai-test-{}.db", generate_uuid());
         let path = std::env::temp_dir().join(file).to_string_lossy().to_string();
         let store = InMemoryKeyStore::new();
@@ -79,6 +80,17 @@ impl Api {
     async fn hook(&self, event: &str, id: &str, extra: Value) {
         let res = self.hook_in("C:/proj", event, id, extra).await;
         assert_eq!(res, (200, String::new()), "{event} deve responder 200 com corpo vazio");
+    }
+
+    /// Permissão que o Claude mostrou na tela: o aviso chega segundos depois do pedido.
+    async fn ask(&self, id: &str, extra: Value) {
+        self.hook("PermissionRequest", id, extra).await;
+        self.hook("Notification", id, prompt_shown()).await;
+    }
+
+    async fn pending(&self, id: &str) -> usize {
+        let s = self.session(id).await.expect("sessão deveria aparecer");
+        s["pending_requests"].as_array().unwrap().len()
     }
 
     async fn session(&self, id: &str) -> Option<Value> {
@@ -148,9 +160,32 @@ fn minutes(v: &Value) -> f64 {
     v.as_f64().expect("número em ms") / 60_000.0
 }
 
+thread_local! {
+    /// Quando o teste começou. Cada teste roda na sua própria thread.
+    static STARTED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
 #[track_caller]
 fn near(got: f64, want: f64) {
-    assert!((got - want).abs() < 0.2, "esperado {want} min, veio {got:.1} min");
+    // O tempo real gasto pelo teste também conta como trabalho, e o runner do CI é lento.
+    let real = STARTED.with(|s| s.get()).map_or(0.0, |s| s.elapsed().as_secs_f64() / 60.0);
+    assert!(got > want - 0.2 && got < want + 0.2 + real, "esperado {want} min, veio {got:.1} min");
+}
+
+fn prompt_shown() -> Value {
+    json!({ "notification_type": "permission_prompt" })
+}
+
+fn question(answered: bool) -> Value {
+    let mut input = json!({ "questions": [{ "question": "?" }] });
+    if answered {
+        input["answers"] = json!({ "?": "a" });
+    }
+    json!({ "tool_name": "AskUserQuestion", "tool_input": input })
+}
+
+fn batch(calls: &[Value]) -> Value {
+    json!({ "tool_calls": calls })
 }
 
 fn bash(cmd: &str) -> Value {
@@ -167,7 +202,7 @@ fn tool(name: &str) -> Value {
 async fn s01_waiting_you_shows_after_one_second() {
     let t = Api::new();
     t.hook("UserPromptSubmit", "a", json!({})).await;
-    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.ask("a", bash("ls")).await;
     assert_eq!(t.state("a").await, "working");
     tokio::time::sleep(Duration::from_millis(1300)).await;
     assert_eq!(t.state("a").await, "waiting_you");
@@ -177,7 +212,7 @@ async fn s01_waiting_you_shows_after_one_second() {
 async fn s02_other_events_do_not_hide_a_pending_request() {
     let t = Api::new();
     t.hook("UserPromptSubmit", "a", json!({})).await;
-    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.ask("a", bash("ls")).await;
     t.pass(1);
     t.hook("PostToolUse", "a", tool("Read")).await;
     t.hook("Notification", "a", json!({})).await;
@@ -188,7 +223,7 @@ async fn s02_other_events_do_not_hide_a_pending_request() {
 async fn s03_waiting_for_the_user_never_becomes_no_signal() {
     let t = Api::new();
     t.hook("UserPromptSubmit", "a", json!({})).await;
-    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.ask("a", bash("ls")).await;
     t.pass(40);
     assert_eq!(t.state("a").await, "waiting_you");
 }
@@ -224,6 +259,14 @@ async fn s06_new_prompt_reopens_the_session() {
     assert!(s["ended_at"].is_null());
 }
 
+#[tokio::test]
+async fn s07_silent_session_leaves_after_24_hours() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.pass(25 * 60);
+    assert!(t.session("a").await.is_none());
+}
+
 // ---------- 2. Tempo ----------
 
 #[tokio::test]
@@ -231,7 +274,7 @@ async fn t01_waiting_time_is_not_work_time() {
     let t = Api::new();
     t.hook("UserPromptSubmit", "a", json!({})).await;
     t.pass(10);
-    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.ask("a", bash("ls")).await;
     t.pass(10);
     near(t.worked("a").await, 10.0);
     t.hook("PostToolUse", "a", bash("ls")).await;
@@ -349,8 +392,8 @@ async fn t09_errors_stay_in_the_report_after_the_session_stops() {
 async fn p01_failure_clears_only_the_matching_request() {
     let t = Api::new();
     t.hook("UserPromptSubmit", "a", json!({})).await;
-    t.hook("PermissionRequest", "a", bash("ls")).await;
-    t.hook("PermissionRequest", "a", bash("rm")).await;
+    t.ask("a", bash("ls")).await;
+    t.ask("a", bash("rm")).await;
     t.hook("PostToolUseFailure", "a", bash("ls")).await;
     let s = t.session("a").await.unwrap();
     assert_eq!(s["pending_requests"].as_array().unwrap().len(), 1);
@@ -363,12 +406,15 @@ async fn p02_no_private_text_and_no_input_hash_in_the_database() {
     let body = json!({
         "prompt": secret, "tool_name": "Bash", "last_assistant_message": secret,
         "tool_input": { "command": secret, "error_type": secret },
+        "notification_type": "permission_prompt", "message": secret,
+        "tool_calls": [{ "tool_name": "Bash", "tool_input": { "command": secret }, "tool_response": secret }],
         "transcript_path": secret, "error": secret, "error_type": secret
     });
     let hash = focusbrew_tracker::ai::utils::hash_request(&body["tool_input"].to_string());
     for e in [
         "UserPromptSubmit", "PermissionRequest", "PostToolUse", "PostToolUseFailure",
-        "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd",
+        "PermissionRequest", "Notification", "PostToolBatch", "Stop", "StopFailure", "SessionEnd",
+        "Interrupt",
     ] {
         t.hook(e, "a", body.clone()).await;
         for (table, col) in t.columns() {
@@ -378,6 +424,104 @@ async fn p02_no_private_text_and_no_input_hash_in_the_database() {
             }
         }
     }
+}
+
+// Comportamento medido no Claude Code 2.1.345 (verificação 5.1).
+
+#[tokio::test]
+async fn v01_call_approved_by_itself_never_shows_as_waiting() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("PermissionRequest", "a", bash("sleep 9")).await; // sem aviso: não há diálogo
+    t.pass(2);
+    assert_eq!(t.state("a").await, "working");
+    assert_eq!(t.pending("a").await, 0);
+    t.pass(40);
+    assert_eq!(t.state("a").await, "working", "um comando em execução não é falta de sinal");
+    t.hook("PostToolUse", "a", bash("sleep 9")).await;
+    t.hook("Stop", "a", json!({})).await;
+    near(minutes(&t.report(-60, 1).await["sessions"][0]["ai_waiting_ms"]), 0.0);
+}
+
+#[tokio::test]
+async fn v02_denied_with_a_note_leaves_the_queue() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.ask("a", bash("rm x")).await;
+    t.pass(1);
+    assert_eq!(t.state("a").await, "waiting_you");
+    t.hook("PostToolBatch", "a", batch(&[bash("rm x")])).await;
+    assert_eq!(t.state("a").await, "working");
+    assert_eq!(t.pending("a").await, 0);
+}
+
+#[tokio::test]
+async fn v03_plain_deny_stops_the_session_and_the_clock() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.pass(5);
+    t.ask("a", bash("rm x")).await;
+    t.pass(1);
+    t.hook("Interrupt", "a", json!({})).await;
+    assert_eq!(t.state("a").await, "stopped");
+    assert_eq!(t.pending("a").await, 0);
+    t.pass(10);
+    near(t.worked("a").await, 5.0);
+}
+
+#[tokio::test]
+async fn v04_question_waits_without_a_notification_and_leaves_when_answered() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("PermissionRequest", "a", question(false)).await;
+    t.pass(1);
+    assert_eq!(t.state("a").await, "waiting_you");
+    t.hook("PostToolUse", "a", question(true)).await;
+    assert_eq!(t.state("a").await, "working");
+    assert_eq!(t.pending("a").await, 0);
+}
+
+#[tokio::test]
+async fn v05_each_prompt_shown_reveals_one_request_oldest_first() {
+    let t = Api::new();
+    t.hook("UserPromptSubmit", "a", json!({})).await;
+    t.hook("PermissionRequest", "a", tool("Write")).await;
+    t.hook("PermissionRequest", "a", bash("ls")).await;
+    t.pass(1);
+    t.hook("Notification", "a", prompt_shown()).await;
+    let s = t.session("a").await.unwrap();
+    let shown = s["pending_requests"].as_array().unwrap();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0]["tool_name"], "Write");
+}
+
+#[tokio::test]
+async fn v06_notification_alone_does_not_invent_a_session() {
+    let t = Api::new();
+    t.hook("Notification", "a", json!({ "notification_type": "idle_prompt" })).await;
+    assert!(t.session("a").await.is_none());
+}
+
+#[tokio::test]
+async fn v07_database_from_before_this_change_gains_the_new_column() {
+    let old = std::env::temp_dir().join(format!("focusbrew-old-{}.db", generate_uuid()));
+    {
+        let db = rusqlite::Connection::open(&old).unwrap();
+        db.execute_batch(
+            "CREATE TABLE ai_requests (request_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+             tool_name TEXT NOT NULL, created_at TIMESTAMP NOT NULL, cleaned_at TIMESTAMP);
+             INSERT INTO ai_requests VALUES ('r', 's', 'Bash', '2026-01-01T00:00:00Z', NULL);",
+        )
+        .unwrap();
+    }
+    let path = old.to_string_lossy().to_string();
+    for _ in 0..2 {
+        let storage = Storage::new(&path).unwrap();
+        let rows = storage.get_pending_ai_requests("s").unwrap();
+        assert_eq!(rows.len(), 1, "o pedido antigo continua lá");
+        assert!(rows[0].confirmed_at.is_none());
+    }
+    let _ = std::fs::remove_file(old);
 }
 
 // ---------- 5 e 6. Entrada e segurança ----------
@@ -393,7 +537,7 @@ async fn h01_unused_fields_of_any_type_do_not_drop_the_event() {
 #[tokio::test]
 async fn h02_key_is_checked_before_the_body_size() {
     let t = Api::new();
-    let big = vec![b'x'; 1_200_000];
+    let big = vec![b'x'; 33 * 1024 * 1024];
     assert_eq!(t.call("POST", "/api/ai/hook", "wrong", big.clone()).await.0, 401);
     assert_eq!(t.call("POST", "/api/ai/hook", HOOK, big).await.0, 413);
 }

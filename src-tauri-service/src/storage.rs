@@ -99,7 +99,8 @@ impl Storage {
                 ",
             )
             .map_err(|e| format!("Failed to init schema: {e}"))?;
-        self.add_continued_column_if_missing()
+        self.add_continued_column_if_missing()?;
+        self.add_confirmed_column_if_missing()
     }
 
     /// Databases written before sessions were told apart from checkpoints lack the column.
@@ -118,6 +119,24 @@ impl Storage {
                 .map_err(|e| format!("Failed to migrate schema: {e}"))?;
         }
 
+        Ok(())
+    }
+
+    /// Request tables from phase 1a lack the column. Old rows stay unconfirmed.
+    fn add_confirmed_column_if_missing(&self) -> Result<(), String> {
+        let present: bool = self
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_requests') WHERE name = 'confirmed_at')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to inspect schema: {e}"))?;
+        if !present {
+            self.db
+                .execute("ALTER TABLE ai_requests ADD COLUMN confirmed_at TIMESTAMP", [])
+                .map_err(|e| format!("Failed to migrate schema: {e}"))?;
+        }
         Ok(())
     }
 
@@ -425,7 +444,7 @@ impl Storage {
 
         // Parse event times and types, sort chronologically
         let mut event_data: Vec<(DateTime<Utc>, String)> = Vec::new();
-        for event in &events {
+        for event in events.iter().filter(|e| e.hook_event_name != "Notification") {
             if let Ok(et) = chrono::DateTime::parse_from_rfc3339(&event.created_at)
                 .map(|dt| dt.with_timezone(&chrono::Utc)) {
                 event_data.push((et, event.hook_event_name.clone()));
@@ -439,7 +458,7 @@ impl Storage {
             let (start, event_name) = &event_data[i];
 
             // Skip creating interval FROM Stop/StopFailure/SessionEnd
-            if event_name == "Stop" || event_name == "StopFailure" || event_name == "SessionEnd" {
+            if matches!(event_name.as_str(), "Stop" | "StopFailure" | "SessionEnd" | "Interrupt") {
                 continue;
             }
 
@@ -461,7 +480,7 @@ impl Storage {
         // Get all waiting periods for this session
         let mut stmt = self
             .db
-            .prepare("SELECT created_at, cleaned_at FROM ai_requests WHERE session_id = ?1")
+            .prepare("SELECT created_at, cleaned_at FROM ai_requests WHERE session_id = ?1 AND confirmed_at IS NOT NULL")
             .map_err(|e| format!("Failed to prepare query: {e}"))?;
 
         let all_requests: Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = stmt
@@ -585,7 +604,7 @@ impl Storage {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT created_at, cleaned_at FROM ai_requests WHERE session_id = ?1",
+                "SELECT created_at, cleaned_at FROM ai_requests WHERE session_id = ?1 AND confirmed_at IS NOT NULL",
             )
             .map_err(|e| format!("Failed to prepare query: {e}"))?;
 
@@ -678,8 +697,9 @@ impl Storage {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT request_id, session_id, tool_name, created_at, cleaned_at
-                 FROM ai_requests WHERE session_id = ?1 AND cleaned_at IS NULL",
+                "SELECT request_id, session_id, tool_name, created_at, cleaned_at, confirmed_at
+                 FROM ai_requests WHERE session_id = ?1 AND cleaned_at IS NULL
+                 ORDER BY created_at, rowid",
             )
             .map_err(|e| format!("Failed to prepare query: {e}"))?;
 
@@ -691,6 +711,7 @@ impl Storage {
                     tool_name: row.get(2)?,
                     created_at: row.get(3)?,
                     cleaned_at: row.get(4)?,
+                    confirmed_at: row.get(5)?,
                 })
             })
             .map_err(|e| format!("Query failed: {e}"))?;
@@ -700,6 +721,17 @@ impl Storage {
             results.push(row.map_err(|e| format!("Row mapping failed: {e}"))?);
         }
         Ok(results)
+    }
+
+    /// Mark a request as shown to the person
+    pub fn confirm_ai_request(&self, request_id: &str) -> Result<(), String> {
+        self.db
+            .execute(
+                "UPDATE ai_requests SET confirmed_at = ?1 WHERE request_id = ?2",
+                params![fmt_ts(Utc::now()), request_id],
+            )
+            .map_err(|e| format!("Failed to confirm request: {e}"))?;
+        Ok(())
     }
 
     /// Clean specific request

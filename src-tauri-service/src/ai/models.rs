@@ -56,6 +56,8 @@ pub enum HookEventName {
     StopFailure,
     SessionEnd,
     Notification,
+    PostToolBatch,
+    Interrupt,
 }
 
 impl HookEventName {
@@ -69,6 +71,8 @@ impl HookEventName {
             HookEventName::StopFailure => "StopFailure",
             HookEventName::SessionEnd => "SessionEnd",
             HookEventName::Notification => "Notification",
+            HookEventName::PostToolBatch => "PostToolBatch",
+            HookEventName::Interrupt => "Interrupt",
         }
     }
 
@@ -82,6 +86,8 @@ impl HookEventName {
             "StopFailure" => Some(HookEventName::StopFailure),
             "SessionEnd" => Some(HookEventName::SessionEnd),
             "Notification" => Some(HookEventName::Notification),
+            "PostToolBatch" => Some(HookEventName::PostToolBatch),
+            "Interrupt" => Some(HookEventName::Interrupt),
             _ => None,
         }
     }
@@ -123,6 +129,8 @@ pub struct AiRequest {
     pub tool_name: String,
     pub created_at: String,
     pub cleaned_at: Option<String>,
+    /// When the request became visible to the person. None: Claude may have approved it alone.
+    pub confirmed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +154,48 @@ pub struct HookPayload {
     pub cwd: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_input: Option<serde_json::Value>,
+    /// Only in Notification (ex.: "permission_prompt")
+    #[serde(default)]
+    pub notification_type: Option<String>,
+    /// Only in PostToolBatch
+    #[serde(default, deserialize_with = "readable_calls")]
+    pub tool_calls: Option<Vec<ToolCall>>,
+    /// Only in the events of a subagent
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    /// Only in Stop and SubagentStop: ids of the background tasks still alive. Nothing else
+    /// of each task is read.
+    #[serde(default, deserialize_with = "task_ids")]
+    pub background_tasks: Option<Vec<String>>,
+}
+
+/// An unexpected shape counts as no list: it must not drop the event
+fn task_ids<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_array().map(|tasks| {
+        tasks.iter().filter_map(|task| task.get("id")?.as_str().map(String::from)).collect()
+    }))
+}
+
+/// One unreadable item must not drop the whole batch
+fn readable_calls<'de, D>(deserializer: D) -> Result<Option<Vec<ToolCall>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?;
+    Ok(items.map(|items| {
+        items.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect()
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ToolCall {
+    pub tool_name: String,
     #[serde(default)]
     pub tool_input: Option<serde_json::Value>,
 }
@@ -175,6 +225,8 @@ pub struct RequestSnapshot {
     pub tool_name: String,
     pub created_at: String,
     pub pending_ms: u64,
+    /// The person is being asked something, not only for permission
+    pub question: bool,
 }
 
 // Saída de /api/ai/report
