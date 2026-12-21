@@ -47,6 +47,9 @@ jobs:
       - name: Check TypeScript
         run: bunx tsc --noEmit
 
+      - name: Build the tracker sidecar (tauri-build needs it)
+        run: bun run prepare:tracker
+
       - name: Run Rust tests (src-tauri)
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 

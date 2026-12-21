@@ -89,6 +89,7 @@ InstallDir "${PLACEHOLDER_INSTALL_DIR}"
 VIProductVersion "${VERSIONWITHBUILD}"
 VIAddVersionKey "ProductName" "${PRODUCTNAME}"
 VIAddVersionKey "FileDescription" "${PRODUCTNAME}"
+VIAddVersionKey "CompanyName" "Sthevan.Dev"
 VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
@@ -635,6 +636,20 @@ Section WebView2
   ${EndIf}
 SectionEnd
 
+; The app starts focusbrew-tracker.exe from this folder and stops it when it closes (or when
+; its pipe closes because the app died). This runs after the app was closed, so a tracker left
+; over (app killed, crash) cannot keep the file locked during an update or uninstall.
+; It also removes what the old manual install script left behind: the Run key and the copy
+; under %LOCALAPPDATA%\focusbrew\bin. activity.db is not touched.
+!macro StopTrackerAndCleanOldInstall
+  nsis_tauri_utils::KillProcess "focusbrew-tracker.exe"
+  Pop $R0
+  Sleep 500
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "FocusbrewTracker"
+  Delete "$LOCALAPPDATA\focusbrew\bin\focusbrew-tracker.exe"
+  RMDir "$LOCALAPPDATA\focusbrew\bin"
+!macroend
+
 Section Install
   SetOutPath $INSTDIR
 
@@ -643,6 +658,7 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro StopTrackerAndCleanOldInstall
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
@@ -783,6 +799,7 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro StopTrackerAndCleanOldInstall
 
   ; Delete the app directory and its content from disk
   ; Copy main executable

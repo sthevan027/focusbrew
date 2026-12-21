@@ -260,27 +260,35 @@ Mostra quanto tempo você passou em cada app, pelo nome do executável (`Code.ex
 por exemplo). Aparece no **Resumo do dia** e na seção **Atividade** das
 configurações. Não confunda com a grade **Activity** do painel: é outra coisa.
 
-Vem desligado e não é um processo do app: é um serviço separado, o
-`focusbrew-tracker` (código em `src-tauri-service/`), que roda na sua sessão do
-Windows e guarda os dados no próprio computador.
+Vem desligado. O programa que mede é o `focusbrew-tracker` (código em
+`src-tauri-service/`): um processo separado, que vai dentro do instalador, na
+mesma pasta do app, e guarda os dados no próprio computador.
 
-### Como ligar
+### Como liga e desliga
 
-1. Em **Configurações → Geral**, ligue **Activity Tracking (em teste)**.
-2. Instale o serviço, a partir da raiz do repositório (não precisa de administrador):
+Você não instala nada à parte. O app cuida do tracker sozinho:
 
-   ```powershell
-   cargo build --release --manifest-path src-tauri-service\Cargo.toml
-   .\src-tauri-service\install-autostart.ps1 -ExePath src-tauri-service\target\release\focusbrew-tracker.exe
-   ```
+- **Liga** quando a integração com a IA está conectada **ou** o **Activity
+  Tracking (Configurações → Geral)** está ligado.
+- **Desliga** quando os dois estão desligados, ou quando você fecha o app. O
+  tracker guarda o que faltava e sai.
+- **Se travar**, o app abre de novo (esperas de 1, 5, 30 e 120 s). Depois de mais
+  de 5 quedas em 5 minutos ele desiste e mostra o serviço como parado, em vez de
+  ficar tentando para sempre. Desligar e ligar de novo zera a conta.
+- O tracker roda da pasta de instalação, não é copiado pra outro lugar e não tem
+  entrada própria na inicialização do Windows. Iniciar com o Windows é só a opção
+  **iniciar com o Windows** do app.
+- Só uma cópia roda por vez (a porta `127.0.0.1:8765` é a trava). Se algo já
+  responde nessa porta (um tracker de desenvolvimento, por exemplo), o app usa
+  esse e não o encerra.
+- O instalador para o tracker antes de atualizar ou desinstalar, e apaga o que
+  ficou de uma instalação manual antiga (a chave `FocusbrewTracker` na
+  inicialização e `%LOCALAPPDATA%\focusbrew\bin\focusbrew-tracker.exe`). O
+  `install-autostart.ps1` não existe mais. O `uninstall-service.ps1` continua só
+  para remover o serviço antigo do Windows, se alguém o instalou.
 
-O script copia o programa pra `%LOCALAPPDATA%\focusbrew\bin`, configura a
-abertura no login (chave `Run` do usuário) e espera o serviço responder. Pra
-tirar a inicialização: `.\src-tauri-service\install-autostart.ps1 -Uninstall`
-(os dados ficam).
-
-Com o Activity Tracking desligado, o app não fala com o serviço. Ligado e com o
-serviço parado, a seção Atividade mostra "offline".
+Com o Activity Tracking desligado, o app não fala com o tracker. Ligado e com o
+tracker parado, a seção Atividade mostra "offline".
 
 ### O que fica local
 
@@ -359,6 +367,7 @@ bun run tauri dev      # app em desenvolvimento
 bun install
 bun run tauri dev      # app em desenvolvimento
 bun run test           # contas do front-end (vitest)
+bun run prepare:tracker # compila o tracker e o põe em src-tauri/binaries (o src-tauri precisa dele pra compilar)
 cargo test --manifest-path src-tauri/Cargo.toml   # regras do timer, tarefas, alertas e configurações
 cargo test --manifest-path src-tauri-service/Cargo.toml   # o serviço de Activity Tracking
 bun run dist            # instalador em src-tauri/target/release/bundle/nsis/
@@ -451,6 +460,7 @@ src-tauri/src/
   google_sync.rs  a regra de sincronia, pura: o que fazer com cada tarefa de hoje
   activity_tracking/  cliente do serviço de Activity Tracking (127.0.0.1:8765)
   autostart.rs    iniciar com o Windows (chave Run do usuário)
+  tracker_service.rs  liga, desliga e reinicia o focusbrew-tracker (com limite de tentativas)
   widget.rs       janela do widget: tamanho fixo, colada no topo, mouse atravessando
   config.rs       configurações (lê qualquer arquivo, antigo ou quebrado, sem falhar)
   state.rs        o estado e o que a interface recebe
@@ -459,7 +469,7 @@ src-tauri/src/
   lib.rs          bandeja, atalhos, o relógio de 1 s, notificações
 src-tauri-service/  o serviço focusbrew-tracker (Activity Tracking): olha o app em
                   primeiro plano a cada segundo, grava em SQLite (activity.db) e
-                  responde pela API local; install-autostart.ps1 instala no login
+                  responde pela API local; vai no instalador e é iniciado pelo app
 site/             a landing page (Vite + React + TS), publicada na Netlify; netlify.toml fica na raiz
 tools/            make-latest-json.ts: gera o latest.json da release
 src/

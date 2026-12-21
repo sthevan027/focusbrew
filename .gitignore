@@ -39,3 +39,6 @@ src-tauri-service/target/
 
 # Gerado pelo /graphify
 graphify-out/
+
+# Tracker sidecar copied here by tools/prepare-tracker.ts
+src-tauri/binaries/

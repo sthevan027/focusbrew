@@ -55,6 +55,9 @@ jobs:
       - name: Check TypeScript
         run: bunx tsc --noEmit
 
+      - name: Build the tracker sidecar (tauri-build needs it)
+        run: bun run prepare:tracker
+
       - name: Run Tauri tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
@@ -88,6 +91,12 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ steps.signingkey.outputs.key_password }}
         run: |
           bun run dist
+
+      - name: Installer smoke test (install, update over, uninstall with the tracker running)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem "src-tauri/target/release/bundle/nsis/focusbrew_*_x64-setup.exe" | Select-Object -First 1
+          ./tools/installer-smoke.ps1 -Installer $setup.FullName
 
       - name: Generate latest.json
         shell: bash
@@ -169,6 +178,9 @@ jobs:
       - name: Check TypeScript
         run: bunx tsc --noEmit
 
+      - name: Build the tracker sidecar (tauri-build needs it)
+        run: bun run prepare:tracker
+
       - name: Run Tauri tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
@@ -244,6 +256,12 @@ jobs:
           FOCUSBREW_GOOGLE_CLIENT_SECRET: ${{ secrets.FOCUSBREW_GOOGLE_CLIENT_SECRET }}
         run: |
           bun run dist:signed
+
+      - name: Verify the installer and both executables are signed, and the installer works
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem "src-tauri/target/release/bundle/nsis/focusbrew_*_x64-setup.exe" | Select-Object -First 1
+          ./tools/installer-smoke.ps1 -Installer $setup.FullName -ExpectedThumbprint 85E5421C4B9092020766ADCC4C6C4D64E40BF9E9
 
       - name: Generate latest.json
         shell: bash
