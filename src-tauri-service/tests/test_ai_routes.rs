@@ -14,7 +14,7 @@ use focusbrew_tracker::{
     storage::Storage,
 };
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 const HOOK: &str = "hook-key-for-tests";
@@ -138,11 +138,18 @@ impl Api {
     }
 
     fn pass(&self, min: i64) {
+        self.shift_seconds(min * 60);
+    }
+
+    /// Moves every stored timestamp `secs` seconds into the past (negative: into the future).
+    /// Lets a test control elapsed time instead of racing the wall clock on a slow runner.
+    fn shift_seconds(&self, secs: i64) {
+        let back = -secs;
         let db = self.db();
         for (table, col) in self.columns().into_iter().filter(|(_, c)| c.ends_with("_at")) {
             db.execute(
                 &format!(
-                    "UPDATE {table} SET {col} = strftime('%Y-%m-%dT%H:%M:%fZ', {col}, '-{min} minutes')
+                    "UPDATE {table} SET {col} = strftime('%Y-%m-%dT%H:%M:%fZ', {col}, '{back:+} seconds')
                      WHERE {col} IS NOT NULL"
                 ),
                 [],
@@ -203,8 +210,12 @@ async fn s01_waiting_you_shows_after_one_second() {
     let t = Api::new();
     t.hook("UserPromptSubmit", "a", json!({})).await;
     t.ask("a", bash("ls")).await;
+    // Put the request a minute in the future: "less than one second ago" no matter how slow
+    // the machine is, so the first check cannot race the clock.
+    t.shift_seconds(-60);
     assert_eq!(t.state("a").await, "working");
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    // Then 61 s back: the request is now 1 s old, which is the rule being tested.
+    t.shift_seconds(61);
     assert_eq!(t.state("a").await, "waiting_you");
 }
 

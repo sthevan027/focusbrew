@@ -33,8 +33,11 @@ fn main() {
         // Ctrl+C in a dev console, or the app closing our stdin, flushes the open segment
         // before exiting.
         let stop = Arc::new(AtomicBool::new(false));
+        // Recording app usage starts OFF. Only the app (a line on stdin) or a developer
+        // passing --record-activity turns it on.
+        let record = Arc::new(AtomicBool::new(std::env::args().any(|arg| arg == parent_pipe::RECORD_FLAG)));
         if std::env::args().any(|arg| arg == parent_pipe::FLAG) {
-            parent_pipe::watch_stdin(stop.clone());
+            parent_pipe::watch_stdin(stop.clone(), record.clone());
         }
         let on_ctrl_c = stop.clone();
         tokio::spawn(async move {
@@ -43,6 +46,6 @@ fn main() {
             }
         });
 
-        collector::run(state, stop).await;
+        collector::run(state, stop, record).await;
     });
 }

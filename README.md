@@ -269,7 +269,9 @@ mesma pasta do app, e guarda os dados no próprio computador.
 Você não instala nada à parte. O app cuida do tracker sozinho:
 
 - **Liga** quando a integração com a IA está conectada **ou** o **Activity
-  Tracking (Configurações → Geral)** está ligado.
+  Tracking (Configurações → Geral)** está ligado. Ligar por causa da IA **não**
+  faz ele gravar uso de apps: isso só acontece com o Activity Tracking ligado
+  (tabela abaixo).
 - **Desliga** quando os dois estão desligados, ou quando você fecha o app. O
   tracker guarda o que faltava e sai.
 - **Se travar**, o app abre de novo (esperas de 1, 5, 30 e 120 s). Depois de mais
@@ -287,8 +289,23 @@ Você não instala nada à parte. O app cuida do tracker sozinho:
   `install-autostart.ps1` não existe mais. O `uninstall-service.ps1` continua só
   para remover o serviço antigo do Windows, se alguém o instalou.
 
-Com o Activity Tracking desligado, o app não fala com o tracker. Ligado e com o
-tracker parado, a seção Atividade mostra "offline".
+**O que roda e o que é gravado em cada caso**
+
+| Situação | Tracker | Grava uso de apps? |
+| --- | --- | --- |
+| Tudo desligado | parado | não |
+| Só a IA conectada | roda (API e estados da IA, limpeza da retenção) | **não**: nem olha qual app está em primeiro plano |
+| Activity Tracking ligado | roda | sim |
+| Activity Tracking desligado com o tracker já rodando | continua rodando se a IA está conectada | para na hora e fecha o trecho aberto |
+
+Como isso funciona: o app manda ao tracker uma linha de texto (`activity on` ou
+`activity off`) logo depois de abri-lo e a cada vez que você muda a chave. Sem
+essa linha o tracker **não grava**. Se o tracker cair e for reaberto, o app manda
+a escolha atual de novo. Para rodar o tracker à mão no console e gravar, passe
+`--record-activity`.
+
+Com o tracker parado e o Activity Tracking ligado, a seção Atividade mostra
+"offline".
 
 ### O que fica local
 
