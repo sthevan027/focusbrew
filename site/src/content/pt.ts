@@ -13,6 +13,10 @@ export const pt = {
     videoLabel: "Vídeo de 27 segundos mostrando o FocusBrew em uso: a barra no topo da tela, o painel de tarefas, o play com a linha de progresso, os PRs e issues do GitHub virando tarefa, a nota rápida com Ctrl+Alt+N e a grade de atividade, com narração em português",
     videoCaption: "● Veja o FocusBrew em ação (0:27) · com som",
   },
+  problem: {
+    title: "Pare de se perder entre abas, tarefas e PRs.",
+    subtitle: "Suas tarefas, o tempo de cada uma e o seu GitHub no topo da tela.",
+  },
   how: {
     title: "Como funciona",
     subtitle: "Menos abas. Mais tarefa feita.",
@@ -59,9 +63,7 @@ export const pt = {
     title: "O painel",
     subtitle: "Planejar o dia, ver o resumo, acompanhar o GitHub — tudo num lugar só.",
     shots: [
-      { title: "Planejar", img: "media/painel-planejar.png", alt: "Aba Tarefas do painel, planejando o dia seguinte" },
       { title: "Resumo do dia", img: "media/painel-resumo.png", alt: "Aba Resumo do painel, com tarefas concluídas e tempo do dia" },
-      { title: "GitHub", img: "media/painel-github.png", alt: "Aba GitHub do painel, com PRs e issues" },
     ],
   },
   activity: {
@@ -87,7 +89,10 @@ export const pt = {
     ],
     warnTitle: "Sobre o aviso do Windows",
     warnText:
-      "A partir da versão 0.8.0, o instalador é assinado com um certificado novo e autoassinado (CN=Sthevan.Dev), não de uma autoridade comercial. Por isso o Windows pode mostrar \"O Windows protegeu o computador\". O app não foi bloqueado: o Windows só não reconhece o autor do certificado. Para que a assinatura apareça como válida no seu PC, você pode instalar o certificado raiz opcional (Sthevan.Dev-Root-CA.cer) em \"Autoridades de Certificação Raiz Confiáveis\" — isso faz o seu usuário confiar em tudo o que essa raiz assinar. Veja detalhes e impressão digital nas notas da 0.8.0.",
+      "O instalador é assinado com certificado autoassinado, então o Windows pode mostrar \"O Windows protegeu o computador\". O app não foi bloqueado: clique em \"Mais informações\" e depois \"Executar assim mesmo\".",
+    certSummary: "Certificado raiz opcional",
+    certDetails:
+      "Se quiser que a assinatura apareça como válida no seu PC, você pode instalar o certificado raiz (Sthevan.Dev-Root-CA.cer) em \"Autoridades de Certificação Raiz Confiáveis\". Aviso: isso faz o seu usuário confiar em tudo o que essa raiz assinar. Veja a impressão digital nas notas da v0.8.0 no GitHub antes de instalar.",
     smartTitle: "O Windows protegeu o computador",
     smartText: "O Windows SmartScreen impediu a inicialização de um aplicativo não reconhecido.",
     smartMore: "Mais informações",
@@ -136,6 +141,9 @@ export const pt = {
         ],
       },
     ],
+  },
+  cta: {
+    title: "Comece agora. Sem custo, sem cadastro.",
   },
   footer: {
     made: "Feito por Sthevan · MIT",
