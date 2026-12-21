@@ -96,21 +96,17 @@ pub async fn get_ai_state(
     let mut session_snapshots = Vec::new();
 
     for session in sessions {
+        // A session with no signal for more than 24 hours leaves the list, in any state: one
+        // that died without SessionEnd would otherwise keep its open request forever
+        if let Ok(last_event) = chrono::DateTime::parse_from_rfc3339(&session.last_event_at) {
+            if Utc::now().signed_duration_since(last_event) > chrono::Duration::hours(24) {
+                continue;
+            }
+        }
+
         // Calculate current state (applies timeout transitions)
         let calculated_state = service.calculate_session_state(&session.session_id).await
             .unwrap_or(session.state.clone());
-
-        // Sessions that ended or went silent more than 24 hours ago leave the list
-        if matches!(calculated_state.as_str(), "stopped" | "done" | "no_signal") {
-            if let Ok(last_event) = chrono::DateTime::parse_from_rfc3339(&session.last_event_at) {
-                let last_event_utc = last_event.with_timezone(&Utc);
-                let now = Utc::now();
-                let elapsed = now.signed_duration_since(last_event_utc);
-                if elapsed.num_hours() > 24 {
-                    continue; // Skip this session, it's too old
-                }
-            }
-        }
 
         let storage_guard = state.storage.lock().await;
 

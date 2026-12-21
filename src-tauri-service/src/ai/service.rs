@@ -56,9 +56,17 @@ fn ensure_span(storage: &Storage, session_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Who asked for each request: `None` is the main agent, `Some` is a subagent. A request that
-/// is not here was asked before the service restarted. In memory only.
-pub type RequestAgents = Arc<Mutex<HashMap<String, Option<String>>>>;
+/// What is known about a request and is not in the database.
+pub struct Asker {
+    /// `None` is the main agent, `Some` is a subagent
+    pub agent: Option<String>,
+    /// A question already took its own permission_prompt notification
+    pub notified: bool,
+}
+
+/// Who asked for each request. A request that is not here was asked before the service
+/// restarted. In memory only.
+pub type RequestAgents = Arc<Mutex<HashMap<String, Asker>>>;
 
 /// Close the pending request that this finished tool call answers: the oldest one with the
 /// same input. With `or_unknown_input`, when none has it, the oldest one of this tool whose input
@@ -67,7 +75,7 @@ pub type RequestAgents = Arc<Mutex<HashMap<String, Option<String>>>>;
 fn close_request(
     storage: &Storage,
     hashes: &mut HashMap<String, String>,
-    agents: &mut HashMap<String, Option<String>>,
+    agents: &mut HashMap<String, Asker>,
     session_id: &str,
     agent: Option<&str>,
     tool: &str,
@@ -77,7 +85,7 @@ fn close_request(
     let input_hash = input.map(|v| hash_request(&v.to_string()));
     let pending = storage.get_pending_ai_requests(session_id)?;
     let same_tool = || pending.iter().filter(|r| r.tool_name == tool);
-    let owner = |id: &str| agents.get(id).map(Option::as_deref);
+    let owner = |id: &str| agents.get(id).map(|a| a.agent.as_deref());
     let mine = |id: &str| owner(id) == Some(agent);
     let unknown = |id: &str| owner(id).is_none();
     let found = if needs_person(tool) {
@@ -103,21 +111,25 @@ fn close_request(
         storage.clean_ai_request(&request.request_id)?;
         hashes.remove(&request.request_id);
         agents.remove(&request.request_id);
+        pass_alert_on(storage, session_id, request)?;
+    }
+    Ok(())
+}
 
-        // The notification does not say which call has the dialog, and calls that Claude
-        // approves by itself are pending too, so the one shown may not be it. When it
-        // finishes, the next call that already existed takes its place: the alert may
-        // outlast the dialog, but never leaves while it is open.
-        if let Some(shown_at) = request.confirmed_at.as_ref().filter(|_| !needs_person(tool)) {
-            let next = pending.iter().find(|r| {
-                r.request_id != request.request_id
-                    && r.confirmed_at.is_none()
-                    && r.created_at <= *shown_at
-            });
-            if let Some(next) = next {
-                storage.confirm_ai_request(&next.request_id)?;
-            }
-        }
+/// Call after closing a request. The notification does not say which call has the dialog,
+/// and calls that Claude approves by itself are pending too, so the one shown may not be it.
+/// When it closes, the oldest hidden call that already existed when the alert appeared takes
+/// its place and keeps that time, so the alert never reaches newer calls, however long the
+/// chain. It may still outlast the dialog, on calls that are only running.
+/// A question keeps its alert to itself.
+fn pass_alert_on(storage: &Storage, session_id: &str, closed: &AiRequest) -> Result<(), String> {
+    let Some(shown_at) = closed.confirmed_at.as_ref().filter(|_| !needs_person(&closed.tool_name))
+    else {
+        return Ok(());
+    };
+    let pending = storage.get_pending_ai_requests(session_id)?;
+    if let Some(next) = pending.iter().find(|r| r.confirmed_at.is_none() && r.created_at <= *shown_at) {
+        storage.confirm_ai_request_at(&next.request_id, shown_at)?;
     }
     Ok(())
 }
@@ -127,16 +139,22 @@ fn close_request(
 fn close_requests(
     storage: &Storage,
     hashes: &mut HashMap<String, String>,
-    agents: &mut HashMap<String, Option<String>>,
+    agents: &mut HashMap<String, Asker>,
     session_id: &str,
     closes: impl Fn(Option<&str>) -> bool,
 ) -> Result<(), String> {
-    for request in storage.get_pending_ai_requests(session_id)? {
-        if closes(agents.get(&request.request_id).and_then(Option::as_deref)) {
-            storage.clean_ai_request(&request.request_id)?;
-            hashes.remove(&request.request_id);
-            agents.remove(&request.request_id);
-        }
+    let mut closed = storage.get_pending_ai_requests(session_id)?;
+    closed.retain(|r| closes(agents.get(&r.request_id).and_then(|a| a.agent.as_deref())));
+    for request in &closed {
+        storage.clean_ai_request(&request.request_id)?;
+        hashes.remove(&request.request_id);
+        agents.remove(&request.request_id);
+    }
+    // Only after all of them are closed, so the alert goes to one that stays. The oldest alert
+    // picks first: a newer one can also reach the calls born after the older one.
+    closed.sort_by(|a, b| a.confirmed_at.cmp(&b.confirmed_at));
+    for request in &closed {
+        pass_alert_on(storage, session_id, request)?;
     }
     Ok(())
 }
@@ -168,6 +186,18 @@ impl AiService {
     pub fn with_request_agents(mut self, request_agents: RequestAgents) -> Self {
         self.request_agents = request_agents;
         self
+    }
+
+    /// Delete the AI records older than the retention period, from the database and memory
+    pub async fn apply_retention(&self, retention_days: u32) -> Result<(), String> {
+        let mut hashes = self.input_hashes.lock().await;
+        let mut agents = self.request_agents.lock().await;
+        let storage = self.storage.lock().await;
+        for request_id in storage.cleanup_old_ai_records(retention_days)? {
+            hashes.remove(&request_id);
+            agents.remove(&request_id);
+        }
+        Ok(())
     }
 
     /// Process incoming hook event
@@ -262,7 +292,8 @@ impl AiService {
                 }
 
                 storage.create_ai_request(&request_id, session_id, tool_name)?;
-                agents.insert(request_id.clone(), agent.map(String::from));
+                let asker = Asker { agent: agent.map(String::from), notified: false };
+                agents.insert(request_id.clone(), asker);
                 // Claude also sends this for calls the host approves by itself, so only tools
                 // that always wait for the person count right away. The others wait for the
                 // permission_prompt notification.
@@ -275,12 +306,20 @@ impl AiService {
             "Notification" => {
                 if payload.notification_type.as_deref() == Some("permission_prompt") {
                     let pending = storage.get_pending_ai_requests(session_id)?;
-                    // With a question open, the notification is about the question
-                    if !pending.iter().any(|r| needs_person(&r.tool_name)) {
-                        // Claude shows one dialog at a time, oldest first
-                        if let Some(request) = pending.iter().find(|r| r.confirmed_at.is_none()) {
-                            storage.confirm_ai_request(&request.request_id)?;
+                    // Each dialog sends one notification, also when it waits behind another.
+                    // An open question takes the first one as its own; one more means that a
+                    // permission is waiting too.
+                    let question = pending.iter().find(|r| {
+                        needs_person(&r.tool_name)
+                            && !agents.get(&r.request_id).is_some_and(|a| a.notified)
+                    });
+                    if let Some(question) = question {
+                        if let Some(asker) = agents.get_mut(&question.request_id) {
+                            asker.notified = true;
                         }
+                    } else if let Some(request) = pending.iter().find(|r| r.confirmed_at.is_none()) {
+                        // Claude shows one dialog at a time, oldest first
+                        storage.confirm_ai_request(&request.request_id)?;
                     }
                 }
                 storage.create_ai_event(&event_id, session_id, event_name, None, None)?;

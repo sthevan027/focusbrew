@@ -107,7 +107,7 @@ OpenBot ─────┘◄─────────────────
 - Escuta só em `127.0.0.1` e mantém a checagem de `Host` que já existe. [Código] A API atual não tem token; as rotas novas exigem.
 - **Duas chaves diferentes.** A do hook fica na configuração do Claude, então a IA consegue lê-la. Ela só cria pedidos. Aprovar exige a chave do app, guardada no cofre do Windows. Isso dificulta que a IA aprove a si mesma, mas não protege contra um programa malicioso já rodando com o seu usuário.
 - Nenhum log ou banco guarda comando, pergunta, resposta ou texto da conversa. Só pasta, estado, horário e nome da ferramenta.
-- Corpo acima de 1 MB é recusado e o pedido segue no app de origem. Comando nunca é cortado sem aviso.
+- Corpo acima de 32 MB é recusado e o pedido segue no app de origem. Comando nunca é cortado sem aviso.
 
 ## 6. Entrega
 
