@@ -6,5 +6,5 @@ pub mod detector;
 pub mod log;
 pub mod models;
 pub mod recorder;
-pub mod restart_policy;
+pub mod parent_pipe;
 pub mod storage;

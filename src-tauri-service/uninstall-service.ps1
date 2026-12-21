@@ -3,9 +3,9 @@
     Removes the FocusbrewActivityTracker Windows service created by an earlier version.
 
 .DESCRIPTION
-    The tracker now runs in the user's session (see install-autostart.ps1). A service lives in
+    The tracker now runs in the user's session, started by the app itself. A service lives in
     Session 0 and cannot see the desktop, so it records nothing and also holds port 8765.
-    Run this once, from an elevated PowerShell, before installing the autostart copy.
+    Run this once, from an elevated PowerShell, before installing the new version.
 #>
 #Requires -RunAsAdministrator
 

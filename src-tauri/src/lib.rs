@@ -18,6 +18,7 @@ mod notes;
 mod shortcuts;
 mod state;
 mod tracker;
+mod tracker_service;
 mod widget;
 
 use std::sync::{Mutex, MutexGuard};
@@ -389,6 +390,7 @@ pub fn run() {
         .manage(notes::NotesShared(Mutex::new(notes::load())))
         .manage(commands::DroppedPaths::default())
         .manage(ai_integration::AiShared::default())
+        .manage(tracker_service::TrackerShared::new())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             ai_integration::commands::get_ai_overview,
@@ -525,6 +527,7 @@ pub fn run() {
             spawn_tick_loop(handle.clone());
             widget::spawn_hover_loop(handle.clone());
             spawn_github_refresh_loop(handle.clone());
+            tracker_service::spawn_supervisor(handle.clone());
             ai_integration::spawn_monitor(handle.clone());
             spawn_google_sync_loop(handle);
             // Nothing is being edited yet: free the images no note uses.
@@ -555,6 +558,8 @@ pub fn run() {
             // Keep the time of a block that is still running when the app
             // goes away ("Sair" in the tray, or the OS shutting it down).
             if let tauri::RunEvent::Exit = event {
+                // The tracker goes with the app: nothing is left running after "Sair".
+                app_handle.state::<tracker_service::TrackerShared>().shutdown();
                 let shared = app_handle.state::<Shared>();
                 let mut state = shared.lock();
                 state.tracker.stop(now_ms(), &today_key());

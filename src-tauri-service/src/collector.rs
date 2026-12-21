@@ -39,7 +39,18 @@ impl ErrorGate {
 }
 
 /// Samples the foreground app once a second until `stop` is set, then flushes the open segment.
-pub async fn run(state: AppState, stop: Arc<AtomicBool>) {
+pub async fn run(state: AppState, stop: Arc<AtomicBool>, record: Arc<AtomicBool>) {
+    run_with(state, stop, record, detector::detect_active_app).await;
+}
+
+/// Same as [`run`] with the detector passed in, so tests can count its calls.
+///
+/// While `record` is off the detector is not called at all and an open segment is closed, so
+/// turning Activity Tracking off takes effect on the next tick without a restart.
+pub async fn run_with<D>(state: AppState, stop: Arc<AtomicBool>, record: Arc<AtomicBool>, mut detect: D)
+where
+    D: FnMut(u32) -> Result<detector::ActiveApp, String>,
+{
     let mut recorder = Recorder::default();
     let mut gate = ErrorGate::default();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
@@ -49,12 +60,16 @@ pub async fn run(state: AppState, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) {
         ticker.tick().await;
 
-        let threshold = state.config.lock().await.idle_threshold_minutes;
-        let detected = detector::detect_active_app(threshold);
-        if let Some(line) = gate.report(detected.as_ref().map(|_| ()).map_err(String::as_str)) {
-            log::write(&line);
-        }
-        let observed = detected.ok();
+        let observed = if record.load(Ordering::Relaxed) {
+            let threshold = state.config.lock().await.idle_threshold_minutes;
+            let detected = detect(threshold);
+            if let Some(line) = gate.report(detected.as_ref().map(|_| ()).map_err(String::as_str)) {
+                log::write(&line);
+            }
+            detected.ok()
+        } else {
+            None
+        };
         let obs = observed.as_ref().map(|a| (a.app_name.as_str(), a.is_idle));
 
         if let Some(record) = recorder.observe(obs, Utc::now()) {

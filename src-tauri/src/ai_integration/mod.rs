@@ -17,6 +17,11 @@ use std::sync::Mutex;
 
 pub use monitor::spawn as spawn_monitor;
 
+/// Há pelo menos um destino conectado (o serviço local precisa estar rodando).
+pub fn is_connected() -> bool {
+    !monitor::registry().targets.is_empty()
+}
+
 #[derive(Default)]
 pub struct AiShared {
     /// O front já soube que a integração está ligada: ao desligar, é preciso avisar.
